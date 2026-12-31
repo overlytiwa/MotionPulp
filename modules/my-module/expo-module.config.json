@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["MotionPulpExportModule"]
+  },
+  "android": {
+    "modules": ["app.motionpulp.export.MotionPulpExportModule"]
+  }
+}

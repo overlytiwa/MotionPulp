@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { newProject, reconcile } from './src/core/model.ts';
+import { applyTool, parseSingleToolOutput, CommandError } from './src/core/commands.ts';
+
+const initial = newProject('Single tool');
+initial.media = [{ id: 'm', uri: 'file:///a.mp4', type: 'video', name: 'a.mp4', duration: 8 }];
+initial.items = [{ id: 'v', kind: 'video', mediaId: 'm', start: 0, duration: 4, sourceStart: 0 }];
+const p = reconcile(initial);
+assert.deepEqual(parseSingleToolOutput('{"tool":"split","targetId":"v","at":2}'), { tool: 'split', targetId: 'v', at: 2 });
+assert.throws(() => parseSingleToolOutput('[{"tool":"split"},{"tool":"delete"}]'), CommandError);
+assert.throws(() => parseSingleToolOutput('{"tool":"split","targetId":"v","at":2,"steps":["delete"]}'), CommandError);
+assert.throws(() => parseSingleToolOutput('{"tool":"madeUp"}'), CommandError);
+assert.throws(() => parseSingleToolOutput('{"tool":"reject"}'), /one editing action/);
+assert.equal(applyTool(p, { tool: 'split', targetId: 'v', at: 2 }).items.length, 2);
+assert.equal(applyTool(p, { tool: 'speed', targetId: 'v', value: 2 }).items[0].duration, 2);
+assert.equal(applyTool(p, { tool: 'adjust', scope: 'project', parameter: 'brightness', value: .2 }).adjustments.brightness, .2);
+assert.equal(applyTool(p, { tool: 'keyframe', targetId: 'v', at: 1, property: 'opacity', value: .5 }).items[0].keyframes.length, 1);
+assert.equal(applyTool(p, { tool: 'addText', text: 'Hello', at: 1 }).items.filter(i => i.kind === 'text').length, 1);
+assert.throws(() => applyTool(p, { tool: 'crop', targetId: 'v', crop: { x: .5, y: .5, width: .8, height: .8 } }), CommandError);
+assert.throws(() => applyTool(p, { tool: 'replace', targetId: 'v', mediaId: 'missing' }), CommandError);
+console.log('Single-tool command checks passed');

@@ -1,0 +1,50 @@
+{
+  "expo": {
+    "name": "MotionPulp",
+    "slug": "motionpulp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "motionpulp",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "icon": "./assets/images/icon.png",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Select videos and photos for your projects.",
+        "NSMicrophoneUsageDescription": "Record voiceovers when you choose to."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/images/icon.png"
+      },
+      "predictiveBackGestureEnabled": true,
+      "package": "com.anonymous.motionpulp"
+    },
+    "web": {
+      "output": "server",
+      "favicon": "./assets/images/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFFFFF",
+          "image": "./assets/images/icon.png",
+          "imageWidth": 76
+        }
+      ],
+      "expo-video",
+      "expo-sqlite",
+      "expo-sharing",
+      "expo-audio",
+      ["llama.rn", { "enableOpenCLAndHexagon": false, "enableEntitlements": false }]
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    }
+  }
+}
