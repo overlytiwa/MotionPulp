@@ -1,0 +1,57 @@
+name: iOS simulator preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [preview/ios]
+    paths:
+      - '.github/workflows/ios-simulator.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      CI: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies and validate
+        run: |
+          npm ci
+          npx tsc --noEmit
+          node --experimental-strip-types test-core.mjs
+          node --experimental-strip-types test-commands.mjs
+          node --experimental-strip-types test-export.mjs
+      - name: Generate iOS project for simulator
+        run: |
+          node -e 'const fs=require("fs"); const config=require("./app.json"); config.expo.ios.bundleIdentifier ||= "cc.overly.motionpulp"; fs.writeFileSync("app.json",JSON.stringify(config,null,2))'
+          npx expo prebuild --platform ios --no-install
+          cd ios
+          pod install
+      - name: Build unsigned standalone simulator app
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/MotionPulp.xcworkspace -scheme MotionPulp -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/MotionPulpDerived" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
+      - name: Package for Appetize
+        run: |
+          app="$RUNNER_TEMP/MotionPulpDerived/Build/Products/Release-iphonesimulator/MotionPulp.app"
+          test -d "$app"
+          test -f "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist"
+          file "$app/MotionPulp"
+          ditto -c -k --sequesterRsrc --keepParent "$app" MotionPulp-iOS-simulator.zip
+          unzip -t MotionPulp-iOS-simulator.zip | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MotionPulp-iOS-simulator
+          path: MotionPulp-iOS-simulator.zip
+          retention-days: 1
+          if-no-files-found: error
