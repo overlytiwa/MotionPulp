@@ -1,5 +1,6 @@
-import type { Item, Project } from './model';
-export type ExportClip = { uri: string; sourceStartMs: number; sourceDurationMs: number; durationMs: number; speed: number; volume: number };
+import type { Crop, Item, Project } from './model';
+import { effectiveCanvas, layerPosition, sourceCanvas, visualLayers } from './model.ts';
+export type ExportClip = { uri: string; sourceStartMs: number; sourceDurationMs: number; durationMs: number; speed: number; volume: number; crop?: Crop };
 export class ExportPlanError extends Error {}
 export type ExportLayer = {
   kind: 'video' | 'image' | 'audio' | 'text'; uri: string; startMs: number; durationMs: number;
@@ -10,7 +11,6 @@ export type ExportLayer = {
 export type ExportComposition = { clips: ExportClip[]; layers: ExportLayer[]; durationMs: number; width: number; height: number };
 export function makeExportPlan(project: Project, platform: 'ios' | 'android' = 'ios'): ExportClip[] {
   if (!project.items.length) throw new ExportPlanError('Add a video clip before exporting.');
-  if (project.aspect) throw new ExportPlanError('A custom aspect ratio is not yet supported by the native exporter.');
   if (project.background && (project.background.type !== 'color' || project.background.color !== '#000000')) throw new ExportPlanError('This background cannot be rendered by the native exporter yet.');
   if (project.adjustments && Object.values(project.adjustments).some(v => v !== 0)) throw new ExportPlanError('Project-wide color adjustments cannot be rendered yet.');
   const unsupported = project.items.find(i => i.kind !== 'video');
@@ -25,9 +25,13 @@ export function makeExportPlan(project: Project, platform: 'ios' | 'android' = '
     const speed = item.speed ?? 1, volume = item.volume ?? 1;
     if (!Number.isFinite(speed) || speed < .25 || speed > 4 || !Number.isFinite(volume) || volume < 0 || volume > 1) throw new ExportPlanError('A clip has an unsupported speed or volume.');
     if (item.sourceStart + item.duration * speed > media.duration + .02) throw new ExportPlanError(`${media.name} extends past the source file. Trim it shorter.`);
-    if (item.freeze || item.reverse || item.reduceNoise || item.mask || item.transform && Object.keys(item.transform).length || item.adjustments && Object.values(item.adjustments).some(v => v !== 0) || item.keyframes?.length || item.opacity !== undefined && item.opacity !== 1) throw new ExportPlanError(`${media.name} has an effect this native exporter cannot render yet.`);
+    if (item.freeze || item.reverse || item.reduceNoise || item.mask || item.transform && Object.keys(item.transform).some(key => key !== 'crop') || item.adjustments && Object.values(item.adjustments).some(v => v !== 0) || item.keyframes?.length || item.opacity !== undefined && item.opacity !== 1) throw new ExportPlanError(`${media.name} has an effect this native exporter cannot render yet.`);
+    const crop = item.transform?.crop;
+    if (crop && (![crop.x, crop.y, crop.width, crop.height].every(Number.isFinite) || crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 || crop.x + crop.width > 1.000001 || crop.y + crop.height > 1.000001)) {
+      throw new ExportPlanError('Crop must fit inside the source video.');
+    }
     if (Math.abs(item.start - cursor) > .02) throw new ExportPlanError('This build exports one continuous video sequence. Move clips together and remove overlaps or gaps.');
-    result.push({ uri: media.uri, sourceStartMs: Math.round(item.sourceStart * 1000), sourceDurationMs: Math.round(item.duration * speed * 1000), durationMs: Math.round(item.duration * 1000), speed, volume });
+    result.push({ uri: media.uri, sourceStartMs: Math.round(item.sourceStart * 1000), sourceDurationMs: Math.round(item.duration * speed * 1000), durationMs: Math.round(item.duration * 1000), speed, volume, ...(crop ? { crop } : {}) });
     cursor = item.start + item.duration;
   }
   return result;
@@ -47,12 +51,19 @@ export function makeLayeredExportPlan(project: Project, platform: 'ios' | 'andro
   const clips = makeExportPlan({ ...project, items: main }, platform);
   const durationMs = Math.round(main.reduce((n, i) => Math.max(n, i.start + i.duration), 0) * 1000);
   if (!durationMs) throw new ExportPlanError('Add a main video clip before exporting layers.');
-  const first = project.media.find(m => m.id === main[0]?.mediaId);
-  const sourceWidth = first?.width || 1080, sourceHeight = first?.height || 1920;
-  const sizeScale = Math.min(1, 1920 / Math.max(sourceWidth, sourceHeight));
-  const width = Math.max(2, Math.round(sourceWidth * sizeScale / 2) * 2);
-  const height = Math.max(2, Math.round(sourceHeight * sizeScale / 2) * 2);
-  const layers = visible.filter(i => i.kind !== 'video').map((i, ordinal): ExportLayer => {
+  const canvas = effectiveCanvas(project);
+  const source = sourceCanvas(project);
+  const longEdge = Math.max(canvas.width, canvas.height);
+  // Small integers encode a ratio preset. Explicit pixel sizes retain their intent.
+  const targetEdge = longEdge < 64
+    ? Math.min(1920, source ? Math.max(source.width, source.height) : 1920)
+    : Math.min(1920, longEdge);
+  const sizeScale = targetEdge / longEdge;
+  const width = Math.max(2, Math.round(canvas.width * sizeScale / 2) * 2);
+  const height = Math.max(2, Math.round(canvas.height * sizeScale / 2) * 2);
+  const audio = visible.filter(i => i.kind === 'audio');
+  const text = visualLayers(project);
+  const layers = [...text, ...audio].map((i, ordinal): ExportLayer => {
     if (hasUnsupportedEffect(i)) throw new ExportPlanError(`${i.kind} layer has an effect that cannot be exported yet.`);
     inRange(i.start, 0, 86400, 'Layer start'); inRange(i.duration, .2, 86400, 'Layer duration');
     if (Math.round((i.start + i.duration) * 1000) > durationMs + 20) throw new ExportPlanError('A layer extends beyond the main video. Trim it to the video duration.');
@@ -60,23 +71,23 @@ export function makeLayeredExportPlan(project: Project, platform: 'ios' | 'andro
     if (!kind || !['video', 'image', 'audio', 'text'].includes(kind)) throw new ExportPlanError('A layer has an invalid media type.');
     const media = i.kind === 'text' ? undefined : project.media.find(m => m.id === i.mediaId);
     if (i.kind !== 'text' && (!media || !media.uri.startsWith('file://'))) throw new ExportPlanError('A layer has no readable local source.');
-    if (kind !== 'text' && media?.type !== kind) throw new ExportPlanError('A layer source does not match its type.');
+    if (kind !== 'text' && media?.type !== kind && !(kind === 'audio' && media?.type === 'video')) throw new ExportPlanError('A layer source does not match its type.');
     if (kind === 'text' && !i.text?.trim()) throw new ExportPlanError('A text layer is empty.');
     const speed = inRange(i.speed ?? 1, .25, 4, 'Layer speed');
     const volume = inRange(i.volume ?? 1, 0, 1, 'Layer volume');
     const opacity = inRange(i.opacity ?? 1, 0, 1, 'Layer opacity');
     const sourceStart = inRange(i.sourceStart, 0, 86400, 'Layer trim');
     if (media && media.type !== 'image' && sourceStart + i.duration * speed > media.duration + .02) throw new ExportPlanError(`${media.name} ends before its layer does.`);
-    const position = i.transform?.position;
+    const position = layerPosition(i, ordinal);
     const color = i.textStyle?.color ?? '#FFFFFF', strokeColor = i.textStyle?.strokeColor ?? '#000000';
     if (!/^#[0-9a-fA-F]{6}$/.test(color) || !/^#[0-9a-fA-F]{6}$/.test(strokeColor)) throw new ExportPlanError('Use six-digit hex colors for text export.');
     return {
       kind: kind as ExportLayer['kind'], uri: media?.uri ?? '', startMs: Math.round(i.start * 1000), durationMs: Math.round(i.duration * 1000),
       sourceStartMs: Math.round(sourceStart * 1000), sourceDurationMs: Math.round(i.duration * speed * 1000), speed, volume, opacity,
-      x: inRange(position?.x ?? (kind === 'text' ? .5 : .72), 0, 1, 'Layer x'),
-      y: inRange(position?.y ?? (kind === 'text' ? .35 + ordinal * .1 : .28 + ordinal * .08), 0, 1, 'Layer y'),
+      x: inRange(position.x, 0, 1, 'Layer x'),
+      y: inRange(position.y, 0, 1, 'Layer y'),
       scale: inRange(i.transform?.scale ?? 1, .1, 4, 'Layer scale'), rotation: inRange(i.transform?.rotation ?? 0, -360, 360, 'Layer rotation'),
-      mirrorX: !!i.transform?.mirrorX, mirrorY: !!i.transform?.mirrorY, z: i.zIndex ?? ordinal,
+      mirrorX: !!i.transform?.mirrorX, mirrorY: !!i.transform?.mirrorY, z: ordinal,
       text: i.text ?? '', fontUri: i.textStyle?.fontUri ?? '', fontSize: inRange(i.textStyle?.fontSize ?? 27, 4, 256, 'Font size'),
       color, strokeColor, strokeWidth: inRange(i.textStyle?.strokeWidth ?? 0, 0, 30, 'Text stroke'),
     };

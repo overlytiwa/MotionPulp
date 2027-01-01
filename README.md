@@ -29,6 +29,8 @@ On macOS with Xcode, connect the iPhone, enable Developer Mode, select your sign
 
 See [Expo development builds](https://docs.expo.dev/develop/development-builds/introduction/) and [local builds](https://docs.expo.dev/guides/local-app-development/).
 
+The onboarding uses the three photographs included in the approved MotionPulp design kit. [Portrait](https://images.unsplash.com/photo-1529139574466-a303027c1d8b), [surf](https://images.unsplash.com/photo-1502680390469-be75c86b636f) and [lake](https://images.unsplash.com/photo-1470770841072-f978cf4d019e).
+
 ## Completed in source
 
 | Area | Implementation |
@@ -45,11 +47,11 @@ See [Expo development builds](https://docs.expo.dev/develop/development-builds/i
 
 ## Not completed or not verified
 
-- Android export module compilation passed against Media3 1.9.1. The full Android APK build did not finish; iOS compilation and real device rendering remain unverified. Mixed orientation/codecs, color spaces, audio synchronization and share behavior need testing.
+- Android export module compilation passed against Media3 1.9.1. Native iOS compilation and rendering remain unverified. Mixed orientation and codecs, color spaces, audio synchronization and share behavior need testing.
 - Layered exporter implementation is in progress. Image, text, video overlay and separate audio composition code exists, but real output is unverified. Unsupported adjustments, masks, crop, keyframes, freeze, reverse and noise reduction may be rejected by export validation. Preview is not proof of render parity.
 - Advanced warp, HSL/curves/color wheel, automatic beat detection, waveform editing, text stroke/drag handles, background blur, custom export presets and full adjustment controls are not implemented end to end.
 - No model file was downloaded or inferred on a device. `llama.rn` binaries are present in the installed package, but runtime compatibility, memory use, model projector support and output quality are unverified.
-- Billing, credits, Pro entitlement, ads and account services are not connected. Auto Cut and external model integration are intentionally out of scope for this checkpoint.
+- Billing, credits, Pro entitlement, ads and account services are not connected. Auto Cut and external model integration are intentionally deferred by Tiwa's latest instruction.
 - UI layout, native Liquid Glass availability and Android Material behavior still need device/simulator review. The iOS source uses `expo-glass-effect` only when available; it is not a claim of native visual verification.
 
 ## Verification performed here
@@ -58,6 +60,6 @@ See [Expo development builds](https://docs.expo.dev/develop/development-builds/i
 - `node --experimental-strip-types test-core.mjs`, `test-commands.mjs`, `test-export.mjs`: passed.
 - Expo Router Android bundle: passed. Expo Router iOS bundle: passed. `--platform all` also attempted web, which failed on an absent `expo-sqlite` web wasm file; web is outside the requested mobile platforms.
 - `npx expo prebuild --platform android --no-install`: passed, generating a native Android project.
-- Android SDK terms were approved for the build, and the Android native export module compiled successfully. The full development-client APK build was interrupted before completion. No APK is included. TypeScript and all three source test files were rerun successfully for this checkpoint.
+- The previous x86_64 test build at `f732566` passed release lint and Android signature verification, installed on an Android 36 emulator and rendered onboarding. See Fidelity-review.md for the observed issue and remaining checks.
 
 Reference docs: [Expo FileSystem](https://docs.expo.dev/versions/v58.0.0/sdk/filesystem/), [Expo Audio](https://docs.expo.dev/versions/v58.0.0/sdk/audio/), [Expo Video](https://docs.expo.dev/versions/v58.0.0/sdk/video/), [llama.rn multimodal API](https://github.com/mybigday/llama.rn/), [Google Fonts repository](https://github.com/google/fonts/), and the model repositories pinned in `modelCatalog.ts`.

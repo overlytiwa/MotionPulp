@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { newProject, reconcile, split, trim, moveItem, insertVideo, snappedMoveDelta, reorderTrack } from './src/core/model.ts';
+import { newProject, reconcile, split, trim, moveItem, insertVideo, snappedMoveDelta, reorderTrack, addToLibrary, effectiveCanvas } from './src/core/model.ts';
 const p = newProject('Stack');
 p.items = [
   { id: 'a', kind: 'text', text: 'A', start: 2, duration: 4, sourceStart: 0 },
@@ -23,6 +23,13 @@ assert.deepEqual(shortened.items.map(i => i.start), [0, 2]);
 const reordered = moveItem(two, two.items[0].id, 4);
 assert.deepEqual(reordered.items.map(i => i.start), [3, 0]);
 assert.equal(snappedMoveDelta(layered, 'b', 2.86), 3);
+const portrait = { ...sequence.media[0], width: 1080, height: 1920 };
+const landscape = { ...portrait, id: 'w', width: 1920, height: 1080 };
+const locked = insertVideo(addToLibrary(newProject(), [portrait]), portrait.id, 0);
+const second = insertVideo(addToLibrary(locked, [landscape]), landscape.id, 0);
+assert.deepEqual(effectiveCanvas(second), { width: 1080, height: 1920 });
+const reopened = JSON.parse(JSON.stringify({ ...second, aspect: { width: 4, height: 5 } }));
+assert.deepEqual(effectiveCanvas(reopened), { width: 4, height: 5 });
 const stacked = reconcile({ ...layered, items: [...layered.items,
   { id: 'ov1', kind: 'overlay', start: 1, duration: 4, sourceStart: 0 },
   { id: 'ov2', kind: 'overlay', start: 2, duration: 4, sourceStart: 0 },

@@ -2,6 +2,11 @@ package app.motionpulp.export
 
 import android.net.Uri
 import android.media.MediaMetadataRetriever
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.AudioFormat
+import java.nio.ByteOrder
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -12,8 +17,12 @@ import android.util.Pair
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
+import androidx.media3.common.Effect
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.Crop
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
@@ -28,6 +37,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.modules.Module
@@ -43,6 +53,13 @@ class ExportClip : Record {
   @Field var durationMs: Long = 0
   @Field var speed: Double = 1.0
   @Field var volume: Double = 1.0
+  @Field var crop: ClipCrop? = null
+}
+class ClipCrop : Record {
+  @Field var x: Double = 0.0
+  @Field var y: Double = 0.0
+  @Field var width: Double = 1.0
+  @Field var height: Double = 1.0
 }
 class ExportLayer : Record {
   @Field var kind: String = ""
@@ -85,17 +102,18 @@ class MotionPulpExportModule : Module() {
         .setStartPositionMs(startMs).setEndPositionMs(startMs + sourceDurationMs).build()).build()
   }
 
-  private fun editedItem(media: MediaItem, speed: Double, volume: Double, frameRate: Int = 0): EditedMediaItem {
+  private fun editedItem(media: MediaItem, speed: Double, volume: Double, frameRate: Int = 0, videoEffects: List<Effect> = emptyList()): EditedMediaItem {
     val builder = EditedMediaItem.Builder(media)
     if (frameRate > 0) builder.setFrameRate(frameRate)
     if (speed != 1.0) builder.setSpeed(object : SpeedProvider {
       override fun getSpeed(timeUs: Long): Float = speed.toFloat()
       override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
     })
-    if (volume != 1.0) builder.setEffects(Effects(listOf(GainProcessor(object : GainProcessor.GainProvider {
+    val audioEffects = if (volume != 1.0) listOf(GainProcessor(object : GainProcessor.GainProvider {
       override fun getGainFactorAtSamplePosition(samplePosition: Long, sampleRate: Int): Float = volume.toFloat()
       override fun isUnityUntil(samplePosition: Long, sampleRate: Int): Long = C.TIME_UNSET
-    })), emptyList()))
+    })) else emptyList()
+    if (audioEffects.isNotEmpty() || videoEffects.isNotEmpty()) builder.setEffects(Effects(audioEffects, videoEffects))
     return builder.build()
   }
 
@@ -129,6 +147,108 @@ class MotionPulpExportModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("MotionPulpExport")
+
+    AsyncFunction("setNavigationBarAppearanceAsync") { dark: Boolean ->
+      val window = appContext.currentActivity?.window
+      if (window != null) {
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = !dark
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("audioPeaksAsync") { uri: String, start: Double, duration: Double, buckets: Int ->
+      require(start.isFinite() && start >= 0 && duration.isFinite() && duration in 0.02..12.0 && buckets in 1..160)
+      val context = requireNotNull(appContext.reactContext)
+      val parsed = Uri.parse(uri)
+      require(parsed.scheme == "file")
+      val extractor = MediaExtractor()
+      var decoder: MediaCodec? = null
+      val peaks = FloatArray(buckets)
+      try {
+        extractor.setDataSource(context, parsed, null)
+        val track = (0 until extractor.trackCount).firstOrNull { index ->
+          extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+        }
+        if (track == null) emptyList<Double>()
+        else {
+          val format = extractor.getTrackFormat(track)
+          extractor.selectTrack(track)
+          val sourceStart = (start * 1_000_000).toLong()
+          val sourceEnd = sourceStart + (duration * 1_000_000).toLong()
+          extractor.seekTo(sourceStart, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+          val codec = MediaCodec.createDecoderByType(requireNotNull(format.getString(MediaFormat.KEY_MIME)))
+          decoder = codec
+          codec.configure(format, null, null, 0)
+          codec.start()
+          var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+          var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+          var pcm = AudioFormat.ENCODING_PCM_16BIT
+          val info = MediaCodec.BufferInfo()
+          var sentEnd = false
+          var receivedEnd = false
+          val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+          while (!receivedEnd && android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (!sentEnd) {
+              val input = codec.dequeueInputBuffer(4000)
+              if (input >= 0) {
+                val ts = extractor.sampleTime
+                val data = requireNotNull(codec.getInputBuffer(input))
+                val size = if (ts >= 0 && ts <= sourceEnd + 50_000) extractor.readSampleData(data, 0) else -1
+                if (size < 0) {
+                  codec.queueInputBuffer(input, 0, 0, sourceEnd, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                  sentEnd = true
+                } else {
+                  codec.queueInputBuffer(input, 0, size, ts, 0)
+                  extractor.advance()
+                }
+              }
+            }
+            val output = codec.dequeueOutputBuffer(info, 4000)
+            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+              val out = codec.outputFormat
+              rate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+              channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+              if (out.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcm = out.getInteger(MediaFormat.KEY_PCM_ENCODING)
+              require(pcm == AudioFormat.ENCODING_PCM_16BIT || pcm == AudioFormat.ENCODING_PCM_FLOAT)
+            } else if (output >= 0) {
+              val data = codec.getOutputBuffer(output)?.order(ByteOrder.nativeOrder())
+              if (data != null && info.size > 0) {
+                data.position(info.offset)
+                data.limit(info.offset + info.size)
+                val bytes = if (pcm == AudioFormat.ENCODING_PCM_FLOAT) 4 else 2
+                var frame = 0L
+                while (data.remaining() >= channels * bytes) {
+                  val ts = info.presentationTimeUs + frame * 1_000_000L / rate
+                  val bucket = (((ts - sourceStart) * buckets) / (sourceEnd - sourceStart)).toInt()
+                  for (channel in 0 until channels) {
+                    val sample = if (bytes == 4) kotlin.math.abs(data.float) else kotlin.math.abs(data.short.toInt()) / 32768f
+                    if (ts >= sourceStart && bucket in peaks.indices) peaks[bucket] = maxOf(peaks[bucket], sample)
+                  }
+                  frame++
+                }
+              }
+              receivedEnd = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+              codec.releaseOutputBuffer(output, false)
+            }
+          }
+          if (!receivedEnd) throw IllegalStateException("Audio waveform decoding timed out")
+          peaks.map { it.toDouble().coerceIn(0.0, 1.0) }
+        }
+      } finally { decoder?.release(); extractor.release() }
+    }
+    AsyncFunction("videoDisplaySizeAsync") { uri: String ->
+      val context = requireNotNull(appContext.reactContext)
+      val parsed = Uri.parse(uri)
+      require(parsed.scheme == "file") { "Choose local video" }
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(context, parsed)
+        val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: 0
+        val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: 0
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
+        require(width > 0 && height > 0) { "Video dimensions are unavailable" }
+        if (rotation % 180 != 0) mapOf("width" to height, "height" to width)
+        else mapOf("width" to width, "height" to height)
+      } finally { retriever.release() }
+    }
     AsyncFunction("exportVideoAsync") { clips: List<ExportClip>, promise: Promise ->
       val context = appContext.reactContext
       if (context == null) { promise.reject("CONTEXT", "Android context is unavailable", null); return@AsyncFunction }
@@ -205,7 +325,16 @@ class MotionPulpExportModule : Module() {
             if (tail > 0) sequence.addGap(tail * 1000)
             sequences.add(sequence.build())
           }
-          val mainItems = plan.clips.map { clip -> editedItem(mediaItem(clip.uri, clip.sourceStartMs, clip.sourceDurationMs), clip.speed, clip.volume) }
+          val mainItems = plan.clips.map { clip ->
+            val effects = mutableListOf<Effect>()
+            clip.crop?.let { rect ->
+              effects.add(Crop((2 * rect.x - 1).toFloat(), (2 * (rect.x + rect.width) - 1).toFloat(),
+                              (1 - 2 * (rect.y + rect.height)).toFloat(), (1 - 2 * rect.y).toFloat()))
+            }
+            val presentation = Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_SCALE_TO_FIT)
+            effects.add(presentation)
+            editedItem(mediaItem(clip.uri, clip.sourceStartMs, clip.sourceDurationMs), clip.speed, clip.volume, videoEffects = effects)
+          }
           sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(mainItems))
           for (layer in plan.layers.filter { it.kind == "audio" }) {
             require(layer.uri.startsWith("file://") && layer.startMs >= 0 && layer.durationMs > 0) { "Invalid audio layer" }

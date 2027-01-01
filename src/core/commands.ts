@@ -11,6 +11,11 @@ const fields: Record<ToolName, readonly string[]> = {
 const numeric = (v: unknown, min: number, max: number, label: string) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) throw new CommandError(`${label} must be between ${min} and ${max}.`); return v; };
 const target = (p: Project, c: ToolCommand): Item => { const item = p.items.find(i => i.id === c.targetId); if (!item) throw new CommandError('Select a timeline item first.'); return item; };
 const edit = (p: Project, itemId: string, fn: (i: Item) => Item) => reconcile({ ...p, items: p.items.map(i => i.id === itemId ? fn(i) : i) });
+function ripple(project: Project, target: Item, durationChange: number) {
+  if (target.kind !== 'video' || !durationChange) return project.items;
+  return project.items.map(item => item.kind === 'video' && item.start > target.start
+    ? { ...item, start: Math.max(0, item.start + durationChange) } : item);
+}
 const adjustmentNames: Adjustment[] = ['brightness', 'contrast', 'saturation', 'brilliance', 'sharpen', 'clarity', 'highlights', 'shadows', 'whites', 'blacks', 'temperature', 'hue', 'fade', 'vignette', 'grain'];
 
 export function parseSingleToolOutput(raw: string): ToolCommand {
@@ -19,14 +24,14 @@ export function parseSingleToolOutput(raw: string): ToolCommand {
   if (!input || Array.isArray(input) || typeof input !== 'object') throw new CommandError('Exactly one tool object is required.');
   const c = input as Record<string, unknown>;
   if (c.tool === 'reject') throw new CommandError('Please request one editing action at a time. No edit was applied.');
-  if (typeof c.tool !== 'string' || !(c.tool in fields)) throw new CommandError('The requested editing tool is unavailable.');
+  if (typeof c.tool !== 'string' || !Object.hasOwn(fields, c.tool)) throw new CommandError('The requested editing tool is unavailable.');
   if (Object.keys(c).some(key => key !== 'tool' && !fields[c.tool as ToolName].includes(key))) throw new CommandError('Only one validated editing tool can run per prompt.');
   if (Object.values(c).some(v => Array.isArray(v))) throw new CommandError('Multiple editing steps are not allowed in one prompt.');
   return c as ToolCommand;
 }
 
 export function applyTool(p: Project, c: ToolCommand): Project {
-  if (!(c.tool in fields)) throw new CommandError('Unknown editing tool.');
+  if (!Object.hasOwn(fields, c.tool)) throw new CommandError('Unknown editing tool.');
   const t = ['aspect', 'background', 'addText', 'beatMarker'].includes(c.tool) || (c.tool === 'adjust' && c.scope === 'project') ? undefined : target(p, c);
   switch (c.tool) {
     case 'split': {
@@ -36,8 +41,12 @@ export function applyTool(p: Project, c: ToolCommand): Project {
       return next;
     }
     case 'trim': return trim(p, t!.id, c.edge === 'start' ? 'start' : c.edge === 'end' ? 'end' : (() => { throw new CommandError('Choose a trim edge.'); })(), numeric(c.delta, -86400, 86400, 'Trim amount'));
-    case 'delete': return reconcile({ ...p, items: p.items.filter(i => i.id !== t!.id) });
-    case 'duplicate': return reconcile({ ...p, items: [...p.items, { ...t!, id: id(), start: t!.start + t!.duration, trackId: undefined }] });
+    case 'delete': return reconcile({ ...p, items: ripple(p, t!, -t!.duration).filter(i => i.id !== t!.id) });
+    case 'duplicate': {
+      const copy = { ...t!, id: id(), start: t!.start + t!.duration, trackId: undefined,
+        keyframes: t!.keyframes?.map(frame => ({ ...frame, time: frame.time + t!.duration })) };
+      return reconcile({ ...p, items: [...ripple(p, t!, t!.duration), copy] });
+    }
     case 'move': return moveItem(p, t!.id, numeric(c.delta, -86400, 86400, 'Move amount'));
     case 'volume': return edit(p, t!.id, i => ({ ...i, volume: numeric(c.value, 0, 1, 'Volume') }));
     case 'speed': {
@@ -62,16 +71,20 @@ export function applyTool(p: Project, c: ToolCommand): Project {
     case 'replace': {
       const m = p.media.find(x => x.id === c.mediaId);
       if (!m) throw new CommandError('Choose a clip from the media library.');
-      if (t!.kind === 'text' || t!.kind === 'audio' && m.type !== 'audio') throw new CommandError('The replacement media type does not fit this layer.');
-      return edit(p, t!.id, i => ({ ...i, mediaId: m.id, sourceStart: 0, duration: Math.min(i.duration, m.duration || i.duration) }));
+      if (t!.kind === 'text' || t!.kind === 'overlay' && m.type === 'audio' || t!.kind !== 'overlay' && m.type !== t!.kind) throw new CommandError('The replacement media type does not fit this layer.');
+      const duration = m.type === 'image' ? t!.duration : Math.min(t!.duration, m.duration / (t!.speed ?? 1));
+      if (duration < .2) throw new CommandError('The replacement source is too short.');
+      const next = ripple(p, t!, duration - t!.duration).map(i => i.id === t!.id ? { ...i, mediaId: m.id, sourceStart: 0, duration } : i);
+      return reconcile({ ...p, items: next });
     }
     case 'toOverlay': {
       if (t!.kind !== 'video' && t!.kind !== 'image') throw new CommandError('Select a video or image clip.');
       return reconcile({ ...p, items: p.items.map(i => i.id === t!.id ? { ...i, kind: 'overlay' as const, trackId: undefined } : t!.kind === 'video' && i.kind === 'video' && i.start > t!.start ? { ...i, start: Math.max(0, i.start - t!.duration) } : i) });
     }
     case 'extractAudio': {
-      if (!t!.mediaId || !['video', 'overlay'].includes(t!.kind)) throw new CommandError('Select a video with audio.');
-      return reconcile({ ...p, items: [...p.items, { id: id(), kind: 'audio', mediaId: t!.mediaId, start: t!.start, sourceStart: t!.sourceStart, duration: t!.duration, speed: t!.speed }] });
+      if (!t!.mediaId || !['video', 'overlay'].includes(t!.kind) || p.media.find(m => m.id === t!.mediaId)?.type !== 'video') throw new CommandError('Select a video with audio.');
+      const extracted: Item = { id: id(), kind: 'audio', mediaId: t!.mediaId, start: t!.start, sourceStart: t!.sourceStart, duration: t!.duration, speed: t!.speed, volume: t!.volume };
+      return reconcile({ ...p, items: [...p.items.map(i => i.id === t!.id ? { ...i, volume: 0 } : i), extracted] });
     }
     case 'freeze': return edit(p, t!.id, i => ({ ...i, freeze: !i.freeze }));
     case 'reverse': return edit(p, t!.id, i => ({ ...i, reverse: !i.reverse }));

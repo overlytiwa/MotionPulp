@@ -4,6 +4,12 @@ import UIKit
 import ImageIO
 import CoreText
 
+struct ClipCrop: Record {
+  @Field var x: Double = 0
+  @Field var y: Double = 0
+  @Field var width: Double = 1
+  @Field var height: Double = 1
+}
 struct ExportClip: Record {
   @Field var uri: String = ""
   @Field var sourceStartMs: Int = 0
@@ -11,6 +17,7 @@ struct ExportClip: Record {
   @Field var durationMs: Int = 0
   @Field var speed: Double = 1
   @Field var volume: Double = 1
+  @Field var crop: ClipCrop? = nil
 }
 struct ExportLayer: Record {
   @Field var kind: String = ""
@@ -110,6 +117,76 @@ public class MotionPulpExportModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("MotionPulpExport")
+    AsyncFunction("audioPeaksAsync") { (uri: String, start: Double, duration: Double, buckets: Int, promise: Promise) in
+      guard let url = URL(string: uri), url.isFileURL, start.isFinite, start >= 0,
+            duration.isFinite, (0.02...12).contains(duration), (1...160).contains(buckets) else {
+        promise.reject("AUDIO", "Invalid audio preview range"); return
+      }
+      Task {
+        do {
+          let asset = AVURLAsset(url: url)
+          guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            promise.resolve([Double]()); return
+          }
+          let reader = try AVAssetReader(asset: asset)
+          let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+          ])
+          reader.add(output)
+          reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 60_000),
+                                         duration: CMTime(seconds: duration, preferredTimescale: 60_000))
+          guard reader.startReading() else {
+            promise.reject("AUDIO", reader.error?.localizedDescription ?? "Could not decode audio"); return
+          }
+          var peaks = [Double](repeating: 0, count: buckets)
+          while let sample = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sample),
+                  let format = CMSampleBufferGetFormatDescription(sample),
+                  let layout = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { continue }
+            let channels = Int(layout.mChannelsPerFrame)
+            guard channels > 0, layout.mSampleRate > 0 else { continue }
+            let timestamp = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            let bytes = CMBlockBufferGetDataLength(block)
+            var pcm = [Int16](repeating: 0, count: bytes / MemoryLayout<Int16>.size)
+            let status = pcm.withUnsafeMutableBytes { ptr -> OSStatus in
+              guard let address = ptr.baseAddress else { return -1 }
+              return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: ptr.count, destination: address)
+            }
+            guard status == noErr else { continue }
+            for (index, value) in pcm.enumerated() {
+              let offset = timestamp - start + Double(index / channels) / layout.mSampleRate
+              let bucket = Int(offset * Double(buckets) / duration)
+              if offset >= 0, peaks.indices.contains(bucket) {
+                peaks[bucket] = max(peaks[bucket], Double(abs(Int(value))) / 32768)
+              }
+            }
+          }
+          if reader.status == .failed { promise.reject("AUDIO", reader.error?.localizedDescription ?? "Could not decode audio") }
+          else { promise.resolve(peaks) }
+        } catch { promise.reject("AUDIO", error.localizedDescription) }
+      }
+    }
+    AsyncFunction("videoDisplaySizeAsync") { (uri: String, promise: Promise) in
+      guard let url = URL(string: uri), url.isFileURL else {
+        promise.reject("VIDEO", "Choose a local video"); return
+      }
+      Task {
+        do {
+          let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+          guard let track = tracks.first else {
+            promise.reject("VIDEO", "Video dimensions are unavailable"); return
+          }
+          let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+          let display = CGRect(origin: .zero, size: size).applying(transform).standardized
+          guard display.width > 0, display.height > 0 else {
+            promise.reject("VIDEO", "Video dimensions are unavailable"); return
+          }
+          promise.resolve(["width": Int(display.width.rounded()), "height": Int(display.height.rounded())])
+        } catch { promise.reject("VIDEO", error.localizedDescription) }
+      }
+    }
     AsyncFunction("exportVideoAsync") { (clips: [ExportClip], promise: Promise) in
       DispatchQueue.global(qos: .userInitiated).async {
         guard !clips.isEmpty else { promise.reject("EMPTY", "No clips to export"); return }
@@ -186,11 +263,17 @@ public class MotionPulpExportModule: Module {
             try baseVideo.insertTimeRange(range, of: sourceVideo, at: cursor)
             baseVideo.scaleTimeRange(CMTimeRange(start: cursor, duration: length), toDuration: outputLength)
             let oriented = CGRect(origin: .zero, size: sourceVideo.naturalSize).applying(sourceVideo.preferredTransform).standardized
-            let scale = min(outputSize.width / oriented.width, outputSize.height / oriented.height)
-            let dx = (outputSize.width - oriented.width * scale) / 2
-            let dy = (outputSize.height - oriented.height * scale) / 2
+            let displayCrop = clip.crop.map { rect in
+              CGRect(x: oriented.minX + rect.x * oriented.width, y: oriented.minY + rect.y * oriented.height,
+                     width: rect.width * oriented.width, height: rect.height * oriented.height)
+            } ?? oriented
+            let bufferCrop = displayCrop.applying(sourceVideo.preferredTransform.inverted()).standardized
+            baseInstruction.setCropRectangle(bufferCrop, at: cursor)
+            let scale = min(outputSize.width / displayCrop.width, outputSize.height / displayCrop.height)
+            let dx = (outputSize.width - displayCrop.width * scale) / 2
+            let dy = (outputSize.height - displayCrop.height * scale) / 2
             let transform = sourceVideo.preferredTransform
-              .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+              .concatenating(CGAffineTransform(translationX: -displayCrop.minX, y: -displayCrop.minY))
               .concatenating(CGAffineTransform(scaleX: scale, y: scale))
               .concatenating(CGAffineTransform(translationX: dx, y: dy))
             baseInstruction.setTransform(transform, at: cursor)

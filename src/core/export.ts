@@ -9,5 +9,5 @@ export async function exportProject(project: Project): Promise<string> {
     if (String(error).includes('MotionPulpExport')) throw new Error('Video export requires a MotionPulp native development build.');
     throw error;
   }
-  return plan.layers.length ? MotionPulpExportModule.exportCompositionAsync(plan) : MotionPulpExportModule.exportVideoAsync(plan.clips);
+  return MotionPulpExportModule.exportCompositionAsync(plan);
 }

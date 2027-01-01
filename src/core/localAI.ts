@@ -42,11 +42,13 @@ export async function sampleVisualInputs(project: Project, selectedId?: string):
   }
 }
 
+const LOCAL_TOOLS = ['split', 'trim', 'delete', 'duplicate', 'move', 'volume', 'speed', 'replace', 'toOverlay', 'extractAudio', 'aspect', 'addText', 'beatMarker', 'layerOrder'] as const;
+const supported = new Set<string>(LOCAL_TOOLS);
 const TOOL_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['tool'],
   properties: {
-    tool: { type: 'string', enum: ['reject', 'split', 'trim', 'delete', 'duplicate', 'move', 'volume', 'speed', 'opacity', 'mirror', 'rotate', 'crop', 'replace', 'toOverlay', 'extractAudio', 'freeze', 'reverse', 'reduceNoise', 'mask', 'adjust', 'aspect', 'background', 'addText', 'textStyle', 'keyframe', 'beatMarker', 'layerOrder'] },
-    targetId: { type: 'string' }, at: { type: 'number' }, delta: { type: 'number' }, edge: { type: 'string', enum: ['start', 'end'] }, value: { type: 'number' }, axis: { type: 'string', enum: ['x', 'y'] }, mediaId: { type: 'string' }, scope: { type: 'string', enum: ['clip', 'project'] }, parameter: { type: 'string' }, text: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, color: { type: 'string' }, property: { type: 'string' }, shape: { type: 'string' }, mode: { type: 'string' },
+    tool: { type: 'string', enum: ['reject', ...LOCAL_TOOLS] },
+    targetId: { type: 'string' }, at: { type: 'number' }, delta: { type: 'number' }, edge: { type: 'string', enum: ['start', 'end'] }, value: { type: 'number' }, mediaId: { type: 'string' }, text: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' },
   },
 };
 
@@ -56,9 +58,9 @@ export async function runOneLocalEdit(project: Project, prompt: string, selected
   if (!model) throw new Error('Install and select an on-device model in Settings.');
   const files = await verifyModel(model);
   const samples = await sampleVisualInputs(project, selectedId);
-  const { initLlama } = await import('llama.rn');
-  let context: Awaited<ReturnType<typeof initLlama>> | undefined;
+  let context: import('llama.rn').LlamaContext | undefined;
   try {
+    const { initLlama } = await import('llama.rn');
     context = await initLlama({ model: files.model, n_ctx: 4096, n_batch: 512, n_gpu_layers: Platform.OS === 'ios' ? 99 : 0, ctx_shift: false });
     if (!(await context.initMultimodal({ path: files.projector, use_gpu: Platform.OS === 'ios', image_max_tokens: 512 }))) throw new Error('This model could not load its vision projector on this device.');
     if (!(await context.getMultimodalSupport()).vision) throw new Error('This model does not provide visual input on this device.');
@@ -71,6 +73,7 @@ export async function runOneLocalEdit(project: Project, prompt: string, selected
       { role: 'user', content: parts },
     ], response_format: { type: 'json_schema', json_schema: { strict: true, schema: TOOL_SCHEMA } }, temperature: 0, n_predict: 256 });
     const command = parseSingleToolOutput(result.text || result.content);
+    if (!supported.has(command.tool)) throw new Error('This edit is unavailable for on-device AI.');
     return { project: applyTool(project, command), command };
   } finally {
     if (context) await context.release();

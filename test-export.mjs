@@ -12,7 +12,17 @@ for (const items of [[], [clip('a', 1, 3)], [clip('a', 0, 3), clip('b', 2, 2)], 
   assert.throws(() => makeExportPlan(project(items)), ExportPlanError);
 }
 assert.throws(() => makeExportPlan(project([{ ...clip('a', 0, 3), reverse: true }])), ExportPlanError);
-assert.throws(() => makeExportPlan({ ...project([clip('a', 0, 3)]), aspect: { width: 1, height: 1 } }), ExportPlanError);
+for (const platform of ['android', 'ios']) {
+  const portrait = { ...project([clip('a', 0, 3)]), media: [{ ...media, width: 1080, height: 1920 }], sourceAspect: { width: 1080, height: 1920 } };
+  assert.deepEqual([makeLayeredExportPlan(portrait, platform).width, makeLayeredExportPlan(portrait, platform).height], [1080, 1920]);
+  const square = makeLayeredExportPlan({ ...portrait, aspect: { width: 1, height: 1 } }, platform);
+  assert.equal(square.width, square.height);
+  const odd = makeLayeredExportPlan({ ...portrait, aspect: { width: 1001, height: 751 } }, platform);
+  assert.deepEqual([odd.width, odd.height], [1002, 752]);
+  const crop = { x: 0.1, y: 0.2, width: 0.7, height: 0.7 };
+  const cropped = makeLayeredExportPlan({ ...portrait, items: [{ ...portrait.items[0], transform: { crop } }] }, platform);
+  assert.deepEqual(cropped.clips[0].crop, crop);
+}
 const layered = { ...project([clip('a', 0, 5),
   { id: 't1', kind: 'text', text: 'First', start: 1, duration: 2, sourceStart: 0 },
   { id: 't2', kind: 'text', text: 'Second', start: 1.5, duration: 2, sourceStart: 0 },

@@ -1,5 +1,5 @@
 export type Kind = 'video' | 'image' | 'audio' | 'text' | 'overlay';
-export type Media = { id: string; uri: string; type: 'video' | 'image' | 'audio'; name: string; duration: number; width?: number; height?: number };
+export type Media = { id: string; uri: string; type: 'video' | 'image' | 'audio'; name: string; duration: number; width?: number; height?: number; displaySizeVerified?: boolean };
 export type Point = { x: number; y: number };
 export type Crop = { x: number; y: number; width: number; height: number };
 export type Transform = { position?: Point; scale?: number; rotation?: number; mirrorX?: boolean; mirrorY?: boolean; crop?: Crop };
@@ -8,10 +8,43 @@ export type Adjustment = 'brightness' | 'contrast' | 'saturation' | 'brilliance'
 export type Keyframe = { time: number; property: 'opacity' | 'volume' | 'scale' | 'rotation' | 'x' | 'y'; value: number };
 export type Item = { id: string; kind: Kind; mediaId?: string; text?: string; start: number; duration: number; sourceStart: number; trackId?: string; volume?: number; speed?: number; opacity?: number; transform?: Transform; textStyle?: TextStyle; adjustments?: Partial<Record<Adjustment, number>>; keyframes?: Keyframe[]; reverse?: boolean; freeze?: boolean; reduceNoise?: boolean; mask?: { shape: 'circle' | 'rectangle' | 'ellipse'; feather: number }; zIndex?: number };
 export type Track = { id: string; kind: Kind; hidden: boolean; items: string[]; order?: number };
-export type Project = { id: string; name: string; createdAt: number; updatedAt: number; media: Media[]; items: Item[]; tracks: Track[]; aspect?: { width: number; height: number }; background?: { type: 'color' | 'image' | 'blur'; color?: string; mediaId?: string; blur?: number }; adjustments?: Partial<Record<Adjustment, number>>; beatMarkers?: number[] };
+export type Project = { id: string; name: string; createdAt: number; updatedAt: number; media: Media[]; items: Item[]; tracks: Track[]; favorite?: boolean; sourceAspect?: { width: number; height: number }; aspect?: { width: number; height: number }; background?: { type: 'color' | 'image' | 'blur'; color?: string; mediaId?: string; blur?: number }; adjustments?: Partial<Record<Adjustment, number>>; beatMarkers?: number[] };
 export const id = () => Math.random().toString(36).slice(2, 11);
 export const newProject = (name = 'Untitled Project'): Project => ({ id: id(), name, createdAt: Date.now(), updatedAt: Date.now(), media: [], items: [], tracks: [], background: { type: 'color', color: '#000000' }, beatMarkers: [] });
 export const end = (p: Project) => p.items.reduce((n, i) => Math.max(n, i.start + i.duration), 0);
+export const isSize = (value?: { width?: number; height?: number }): value is { width: number; height: number } =>
+  !!value && Number.isFinite(value.width) && Number.isFinite(value.height) && value.width! > 0 && value.height! > 0;
+
+export function sourceCanvas(project: Project) {
+  if (isSize(project.sourceAspect)) return project.sourceAspect;
+  const first = project.media.find(media => media.type === 'video' && isSize(media));
+  return isSize(first) ? { width: first.width, height: first.height } : undefined;
+}
+
+export function effectiveCanvas(project: Project) {
+  return (isSize(project.aspect) ? project.aspect : sourceCanvas(project)) ?? { width: 16, height: 9 };
+}
+
+export function addToLibrary(project: Project, media: Media[]) {
+  const next = { ...project, media: [...project.media, ...media] };
+  return { ...next, sourceAspect: sourceCanvas(next) };
+}
+
+export function visualLayers(project: Project) {
+  const ranks = new Map(project.tracks.map((track, index) => [track.id, index]));
+  return project.items.filter(item => (item.kind === 'text' || item.kind === 'overlay' || item.kind === 'image') &&
+    !project.tracks.find(track => track.id === item.trackId)?.hidden).sort((a, b) => {
+      const left = a.zIndex ?? -(ranks.get(a.trackId ?? '') ?? 0);
+      const right = b.zIndex ?? -(ranks.get(b.trackId ?? '') ?? 0);
+      return left - right;
+    });
+}
+
+export function layerPosition(item: Item, ordinal: number): Point {
+  return item.transform?.position ?? (item.kind === 'text'
+    ? { x: .5, y: .69 + ordinal % 3 * .09 }
+    : { x: .86, y: .23 + ordinal % 4 * .15 });
+}
 export function keyframeValue(item: Item, property: Keyframe['property'], time: number, fallback: number): number {
   const frames = (item.keyframes ?? []).filter(k => k.property === property).sort((a, b) => a.time - b.time);
   if (!frames.length) return fallback;
@@ -101,5 +134,5 @@ export function insertVideo(p: Project, mediaId: string, at: number): Project {
   const index = ordered.findIndex(i => at < i.start + i.duration / 2);
   const before = ordered.slice(0, index < 0 ? ordered.length : index).reduce((n, i) => n + i.duration, 0);
   const clip: Item = { id: id(), kind: 'video', mediaId, start: before, duration: media.duration, sourceStart: 0 };
-  return reconcile({ ...p, items: [...p.items.map(i => i.kind === 'video' && i.start >= before ? { ...i, start: i.start + clip.duration } : i), clip] });
+  return reconcile({ ...p, sourceAspect: sourceCanvas(p), items: [...p.items.map(i => i.kind === 'video' && i.start >= before ? { ...i, start: i.start + clip.duration } : i), clip] });
 }

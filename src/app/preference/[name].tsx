@@ -1,28 +1,56 @@
 import React, { useState } from 'react';
-import { ScrollView, Switch, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Action, Heading, usePalette } from '@/ui/primitives';
+import { Action, Glyph, usePalette } from '@/ui/primitives';
+import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme, getPreference, setPreference } from '@/state/theme';
 import { Paths } from 'expo-file-system';
 import { ModelsPanel } from '@/ui/ModelsPanel';
 export default function Preference() {
  const { name } = useLocalSearchParams<{ name: string }>(), router = useRouter(), c = usePalette(), { mode, setMode } = useTheme();
- const [wifi, setWifi] = useState(getPreference('wifiOnly', 'true') === 'true'), [quality, setQuality] = useState(getPreference('quality', '1080p · 30 fps'));
- const line = (title: string, value = '') => <View style={{ padding: 15, minHeight: 52, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: c.surface, borderRadius: 12, marginBottom: 8 }}><Text style={{ color: c.text, fontSize: 16 }}>{title}</Text><Text style={{ color: c.muted }}>{value}</Text></View>;
+ const [quality, setQuality] = useState(getPreference('quality', '1080p · 30 fps'));
+ const [detail, setDetail] = useState<string>();
+ const ios = Platform.OS === 'ios';
+ const back = () => detail ? setDetail(undefined) : router.back();
+ const line = (title: string, value = '') => <View style={{ paddingHorizontal: ios ? 15 : 2, minHeight: 54, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: ios ? c.bg : c.bg, borderRadius: ios ? 14 : 0 }}><Text style={{ color: c.text, fontSize: 16 }}>{title}</Text><Text style={{ color: c.muted }}>{value}</Text></View>;
  const explain = (value: string) => <Text style={{ color: c.muted, lineHeight: 21, marginVertical: 14 }}>{value}</Text>;
- return <ScrollView style={{ flex: 1, backgroundColor: c.bg }} contentContainerStyle={{ padding: 18, paddingBottom: 60 }}><Heading title={name} back={() => router.back()} />
- {name === 'Appearance' && <>{(['light', 'dark', 'system'] as const).map(v => <View key={v} style={{ marginBottom: 8 }}><Action label={`${v[0].toUpperCase()}${v.slice(1)}${mode === v ? ' ✓' : ''}`} onPress={() => setMode(v)} /></View>)}{explain('System follows your device appearance.')}</>}
- {name === 'On-device AI' && <ModelsPanel />}
+ return <View style={{ flex: 1, backgroundColor: ios ? c.surface : c.bg }}>
+ <View style={{ minHeight: 64, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+  <Glyph icon={ios ? 'chevron-back' : 'arrow-back'} label="Back" onPress={back} />
+  <Text accessibilityRole="header" style={{ flex: 1, marginEnd: ios ? 56 : 0, textAlign: ios ? 'center' : 'left', color: c.text, fontSize: ios ? 18 : 22, fontWeight: ios ? '600' : '400' }}>{detail ? 'Model details' : name}</Text>
+ </View>
+ <ScrollView key={name} style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 35 }}>
+ {name === 'Appearance' && <>
+   <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginVertical: 25 }}>
+    {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ gap: 8, alignItems: 'center' }}>
+      <View style={{ width: 84, height: 134, borderRadius: 15, borderColor: mode === value ? c.blue : c.line, borderWidth: mode === value ? 2 : 1, backgroundColor: value === 'dark' ? '#14161A' : '#FFF', padding: 6, justifyContent: 'space-around', overflow: 'hidden' }}>
+        {value === 'system' && <View style={{ width: '50%', top: 0, bottom: 0, right: 0, position: 'absolute', backgroundColor: '#14161A' }} />}
+        <View style={{ width: 27, height: 5, borderRadius: 5, backgroundColor: '#838B98' }} />
+        <View style={{ height: 9, borderRadius: 6, backgroundColor: '#1BAAFF' }} />
+        <View style={{ flexDirection: 'row', gap: 4 }}>{[0, 1].map(side => <View key={side} style={{ flex: 1, height: 42, borderRadius: 4, backgroundColor: value === 'dark' || value === 'system' && side === 1 ? '#373B43' : '#D7D8DE' }} />)}</View>
+        <View style={{ height: 8, borderRadius: 5, backgroundColor: '#898E9A88' }} />
+      </View>
+      <Text style={{ color: mode === value ? c.blue : c.text, fontWeight: '600', textTransform: 'capitalize' }}>{value}</Text>
+    </Pressable>)}
+   </View>
+   {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ height: 56, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: ios ? c.bg : 'transparent' }}>
+    <Text style={{ color: c.text, fontSize: 16, textTransform: 'capitalize' }}>{value}</Text>
+    <MaterialIcons name={ios ? 'check' : mode === value ? 'radio-button-checked' : 'radio-button-unchecked'} size={22} color={mode === value ? c.blue : ios ? 'transparent' : c.muted} />
+   </Pressable>)}
+   {explain('System follows the appearance of your device.')}
+   <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/settings/[name]', params: { name: 'Accessibility' } })} style={{ minHeight: 52, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: c.text, fontSize: 16 }}>Accessibility</Text><MaterialIcons name="chevron-right" color={c.muted} size={21} /></Pressable>
+ </>}
+ {name === 'On-device AI' && <ModelsPanel detail={detail} onSelectDetail={setDetail} />}
  {name === 'Auto-analyze clips' && <>{line('Local analysis', 'Unavailable')}{explain('Install a compatible local model to enable automatic clip analysis. No model is bundled with this build.')}</>}
  {name === 'Storage & cache' && <>{line('Available storage', `${(Paths.availableDiskSpace / 1e9).toFixed(1)} GB`)}{explain('Imported files are copied into app storage so projects can reopen offline.')}</>}
- {name === 'Export defaults' && <>{['720p · 30 fps', '1080p · 30 fps', '1080p · 60 fps', '4K · 30 fps'].map(v => <View key={v} style={{ marginBottom: 8 }}><Action label={`${v}${quality === v ? ' ✓' : ''}`} onPress={() => { setQuality(v); setPreference('quality', v); }} /></View>)}{explain('Video export is unavailable until the native renderer is connected.')}</>}
+ {name === 'Export defaults' && <>{['720p · 30 fps', '1080p · 30 fps', '1080p · 60 fps', '4K · 30 fps'].map(v => <View key={v} style={{ marginBottom: 8 }}><Action label={`${v}${quality === v ? ' ✓' : ''}`} onPress={() => { setQuality(v); setPreference('quality', v); }} /></View>)}{explain('Exports currently use the project canvas. This preference is saved for when more encoding presets are available.')}</>}
  {name === 'Account & sign-in' && <>{line('Account', 'Not signed in')}{explain('Projects are stored on this device. Sign-in will be available after account services are connected.')}</>}
  {name === 'MotionPulp Pro' && <>{line('Price', '$9.99/month')}{explain('Advanced editing is planned for Pro. Credits for paid generation are purchased separately. Subscription purchases are not available yet.')}</>}
  {name === 'AI credits' && <>{line('Balance', 'Unavailable')}{explain('Cloud generation requires an account, billing and a connected provider. Credit purchases are unavailable in this build.')}</>}
  {name === 'Ad-free access' && <>{line('Status', 'Free')}{explain('Pro removes ads while active. A credit purchase grants 30 ad-free days. This build displays no ads.')}</>}
  {name === 'Accessibility' && <>{line('Text size', 'Device setting')}{line('Reduce motion', 'Device setting')}{explain('Controls have spoken labels and large touch targets.')}</>}
  {name === 'Privacy' && <>{line('Projects', 'On this device')}{line('Cloud transfer', 'None')}{explain('Selected media is copied into app storage. This build does not upload media or prompts.')}</>}
- {name === 'Help & support' && <>{explain('Import media, open a project, then insert clips from its library. Select a clip to split or trim it. Changes save automatically.')}<Action label="About MotionPulp" onPress={() => router.push({ pathname: '/preference/[name]', params: { name: 'About' } })} /></>}
+ {name === 'Help & support' && <>{explain('Import media, open a project, then insert clips from its library. Select a clip to split or trim it. Changes save automatically.')}<Action label="About MotionPulp" onPress={() => router.push({ pathname: '/settings/[name]', params: { name: 'About' } })} /></>}
  {name === 'About' && <>{line('MotionPulp', 'Native build 0.1')}{line('Brand', 'Press · #1BAAFF')}{explain('iOS and Android source built with Expo SDK 58.')}</>}
- </ScrollView>;
+ </ScrollView></View>;
 }

@@ -26,7 +26,7 @@ export async function importCustomFont() {
   if (!/\.(ttf|otf)$/i.test(asset.name)) throw new Error('Choose a .ttf or .otf font file.');
   folder.create({ idempotent: true, intermediates: true });
   const target = new File(folder, `${id()}-${asset.name.replace(/[^a-zA-Z0-9._-]/g, '-')}`);
-  new File(asset.uri).copy(target);
+  await new File(asset.uri).copy(target);
   const family = fontKey(target.name);
   await Font.loadAsync({ [family]: target.uri });
   loaded.add(family);

@@ -25,14 +25,14 @@ export async function chooseAudio(): Promise<Media[]> {
   return Promise.all(result.assets.map(async asset => {
     const extension = asset.name.split('.').pop()?.toLowerCase() || 'm4a';
     const target = new File(vault, `${id()}.${extension}`);
-    new File(asset.uri).copy(target);
+    await new File(asset.uri).copy(target);
     return { id: id(), uri: target.uri, type: 'audio' as const, name: asset.name, duration: await audioDuration(target.uri) };
   }));
 }
 
-export function keepRecordedAudio(uri: string): Media {
+export async function keepRecordedAudio(uri: string): Promise<Media> {
   vault.create({ idempotent: true, intermediates: true });
   const target = new File(vault, `${id()}.m4a`);
-  new File(uri).copy(target);
+  await new File(uri).copy(target);
   return { id: id(), uri: target.uri, type: 'audio', name: `Voice recording ${new Date().toLocaleTimeString()}`, duration: 0 };
 }
