@@ -20,6 +20,15 @@ const extracted = applyTool(edited, { tool: 'extractAudio', targetId: 'video', m
 assert.equal(extracted.items.find(item => item.id === 'video').volume, 0);
 const extractedClip = extracted.items.find(item => item.kind === 'audio');
 assert.deepEqual([extractedClip.mediaId, extractedClip.start, extractedClip.sourceStart, extractedClip.duration, extractedClip.speed], ['audio', 0, .5, 3, 2]);
+const loweredLinked = applyTool(edited, { tool: 'volume', targetId: sourceClip.id, value: .33 });
+assert.equal(loweredLinked.items.length, edited.items.length);
+assert.equal(loweredLinked.items[0].mediaId, sourceClip.mediaId);
+assert.equal(makeLayeredExportPlan(loweredLinked).clips[0].volume, .33);
+const loweredIndependent = applyTool(extracted, { tool: 'volume', targetId: extractedClip.id, value: .61 });
+const independentPlan = makeLayeredExportPlan(loweredIndependent);
+assert.equal(independentPlan.clips[0].volume, 0);
+assert.equal(independentPlan.layers[0].volume, .61);
+assert.equal(independentPlan.layers[0].sourceStartMs, 500);
 
 const held = { ...wide, id: 'still', uri: 'file:///fixtures/still.mp4', name: 'Freeze frame', duration: 3 };
 const frozen = insertFreezeFrame(edited, sourceClip, 1.5, held).project.items.filter(clip => clip.kind === 'video').sort((a, b) => a.start - b.start);

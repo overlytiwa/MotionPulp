@@ -4,7 +4,6 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
-import * as Haptics from 'expo-haptics';
 import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { chooseAudio, discardAudio, extractClipAudio, keepRecordedAudio, reduceClipNoise } from '@/core/audioImport';
@@ -28,29 +27,30 @@ import { CanvasControls, type CanvasElement, type CanvasPose } from '@/ui/Canvas
 import { renderFreezeFrame } from '@/core/freezeFrame';
 import { AspectPanel } from '@/ui/AspectPanel';
 import { ColorControl } from '@/ui/ColorControl';
+import { editorHaptic } from '@/ui/editorHaptics';
 
 const tools = ['Edit', 'Audio', 'Text', 'Overlay', 'Aspect Ratio', 'Background'] as const;
 const subtools: Record<string, string[]> = {
   Edit: ['Split', 'Volume', 'Delete', 'Speed', 'Beats', 'Crop', 'Duplicate', 'Replace', 'Overlay', 'Opacity', 'Mirror', 'Rotate', 'Extract Audio', 'Reduce Noise', 'Freeze'],
-  Audio: ['Import audio', 'Extract from clip', 'Record', 'Insert audio'],
+  Audio: ['Extract', 'Sounds', 'Record', 'Volume', 'Beats'],
   Text: ['Add Text', 'Edit Text', 'Font family', 'Text color', 'Font size'],
   Overlay: ['Insert overlay', 'Layer order'],
   Background: ['Color', 'Image'],
 };
 const toolIcons: Record<string, keyof typeof Ionicons.glyphMap> = { Edit: 'cut-outline', Audio: 'musical-notes-outline', Text: 'text-outline', Overlay: 'layers-outline', Adjust: 'options-outline', 'Aspect Ratio': 'resize-outline', Background: 'image-outline', Split: 'cut-outline', Delete: 'trash-outline', Duplicate: 'copy-outline', Volume: 'volume-medium-outline', Speed: 'speedometer-outline', Beats: 'analytics-outline', Crop: 'crop-outline', Replace: 'swap-horizontal-outline', 'Adjust clip': 'options-outline', Opacity: 'contrast-outline', Mirror: 'swap-horizontal-outline', Rotate: 'refresh-outline', 'Extract Audio': 'musical-note-outline', 'Reduce Noise': 'pulse-outline', Freeze: 'snow-outline', Reverse: 'play-back-outline', Mask: 'ellipse-outline', 'Import audio': 'folder-open-outline', 'Extract from clip': 'musical-note-outline', Record: 'mic-outline', 'Insert audio': 'add-outline', 'Add Text': 'add-outline', 'Edit Text': 'create-outline', 'Font family': 'book-outline', 'Text color': 'color-palette-outline', 'Font size': 'resize-outline', 'Insert overlay': 'add-outline', 'Layer order': 'layers-outline' };
-function ToolChoice({ label, active, recording, onPress, onLongPress }: { label: string; active: boolean; recording: boolean; onPress: () => void; onLongPress?: () => void }) {
+function ToolChoice({ label, active, recording, width, onPress, onLongPress }: { label: string; active: boolean; recording: boolean; width: number; onPress: () => void; onLongPress?: () => void }) {
   const c = usePalette(), ios = Platform.OS === 'ios';
   const shownLabel = label === 'Record' && recording ? 'Stop recording' : label;
-  const glyph = label === 'Record' && recording ? 'stop-circle-outline' : toolIcons[label];
+  const glyph = label === 'Record' && recording ? 'stop-circle-outline' : label === 'Sounds' ? 'musical-note-outline' : toolIcons[label];
   if (!ios) {
     const material: Partial<Record<string, keyof typeof MaterialIcons.glyphMap>> = {
       Edit: 'content-cut', Split: 'content-cut', Text: 'title', Overlay: 'layers', Adjust: 'tune',
       'Aspect Ratio': 'aspect-ratio', Background: 'color-lens', Delete: 'delete-outline',
-      Volume: 'volume-up', Speed: 'speed', Crop: 'crop', Replace: 'swap-horiz', Duplicate: 'content-copy',
+      Volume: 'volume-up', Speed: 'speed', Crop: 'crop', Replace: 'swap-horiz', Duplicate: 'content-copy', Extract: 'library-music', Sounds: 'music-note',
       'Add Text': 'add-box', 'Edit Text': 'edit', 'Font family': 'font-download', 'Text color': 'palette', 'Font size': 'format-size',
     };
-    return <Pressable accessibilityRole="button" accessibilityLabel={shownLabel} accessibilityHint={onLongPress ? 'Long press to mark the playhead' : undefined} accessibilityState={{ selected: active }} onPress={onPress} onLongPress={onLongPress} style={{ width: 78, minHeight: 67, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, gap: 4 }}>
-      <View style={{ width: 64, height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? c.tonal : 'transparent' }}>
+    return <Pressable accessibilityRole="button" accessibilityLabel={shownLabel} accessibilityHint={onLongPress ? 'Long press to mark the playhead' : undefined} accessibilityState={{ selected: active }} onPress={onPress} onLongPress={onLongPress} style={{ width, minHeight: 67, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, gap: 4 }}>
+      <View style={{ width: Math.min(64, width - 8), height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? c.tonal : 'transparent' }}>
         {label === 'Audio' || label === 'Beats' ? <MaterialCommunityIcons name="waveform" size={24} color={active ? c.onTonal : c.muted} /> :
           material[label] ? <MaterialIcons name={material[label]} size={24} color={active ? c.onTonal : c.muted} /> : <Ionicons name={glyph ?? 'options-outline'} color={active ? c.onTonal : c.muted} size={22} />}
       </View>
@@ -58,27 +58,33 @@ function ToolChoice({ label, active, recording, onPress, onLongPress }: { label:
     </Pressable>;
   }
   return <Pressable accessibilityRole="button" accessibilityLabel={shownLabel} accessibilityHint={onLongPress ? 'Long press to mark the playhead' : undefined} accessibilityState={{ selected: active }} onPress={onPress} onLongPress={onLongPress}
-    style={{ width: 76, minHeight: 67, alignItems: 'center', paddingTop: 5, paddingBottom: 3, paddingHorizontal: 4, gap: 4 }}>
-    <View style={{ height: 37, justifyContent: 'center' }}><Ionicons name={glyph ?? 'options-outline'} size={23} color={active ? c.text : c.muted} /></View>
+    style={{ width, minHeight: 67, alignItems: 'center', paddingTop: 5, paddingBottom: 3, paddingHorizontal: 4, gap: 4 }}>
+    <View style={{ height: 37, justifyContent: 'center' }}>
+      {label === 'Extract' ? <MaterialCommunityIcons name="waveform" size={23} color={active ? c.text : c.muted} /> : <Ionicons name={glyph ?? 'options-outline'} size={23} color={active ? c.text : c.muted} />}
+    </View>
     <Text numberOfLines={2} style={{ textAlign: 'center', color: active ? c.text : c.muted, fontSize: 11, fontWeight: '500' }}>{shownLabel}</Text>
   </Pressable>;
 }
-function ToolDock({ names, selected, recording, onMarkBeat, onSelect }: { names: readonly string[]; selected: string; recording: boolean; onMarkBeat: () => void; onSelect: (tool: string) => void }) {
+function ToolDock({ names, selected, recording, compact, onMarkBeat, onSelect }: { names: readonly string[]; selected: string; recording: boolean; compact: boolean; onMarkBeat: () => void; onSelect: (tool: string) => void }) {
   const c = usePalette(), { dark } = useTheme();
-  const index = names.indexOf(selected);
-  const translate = useRef(new Animated.Value(Math.max(0, index) * 76)).current;
   const ios = Platform.OS === 'ios';
+  const { width } = useWindowDimensions();
+  const standardWidth = ios ? 76 : 78;
+  const slotWidth = compact ? Math.max(48, Math.min(standardWidth, Math.floor((width - 64) / 5))) : standardWidth;
+  const capsuleWidth = Math.min(58, slotWidth - 8);
+  const index = names.indexOf(selected);
+  const translate = useRef(new Animated.Value(Math.max(0, index) * slotWidth)).current;
   useEffect(() => {
     if (!ios || index < 0) return;
-    const animation = Animated.timing(translate, { toValue: index * 76, duration: 285, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+    const animation = Animated.timing(translate, { toValue: index * slotWidth, duration: 285, easing: Easing.out(Easing.cubic), useNativeDriver: true });
     animation.start();
     return () => animation.stop();
-  }, [index, ios, translate]);
+  }, [index, ios, slotWidth, translate]);
   return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ alignItems: 'stretch', paddingHorizontal: 8 }}>
-    {ios && index >= 0 && <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 17, top: 5, width: 58, height: 37, borderRadius: 19, transform: [{ translateX: translate }] }}>
+    {ios && index >= 0 && <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 8 + (slotWidth - capsuleWidth) / 2, top: 5, width: capsuleWidth, height: 37, borderRadius: 19, transform: [{ translateX: translate }] }}>
       {isLiquidGlassAvailable() ? <GlassView colorScheme={dark ? 'dark' : 'light'} style={{ flex: 1, borderRadius: 19 }} /> : <View style={{ flex: 1, borderRadius: 19, backgroundColor: c.surface }} />}
     </Animated.View>}
-    {names.map(name => <ToolChoice key={name} label={name} active={name === selected} recording={recording} onPress={() => onSelect(name)} onLongPress={name === 'Beats' ? onMarkBeat : undefined} />)}
+    {names.map(name => <ToolChoice key={name} label={name} active={name === selected} recording={recording} width={slotWidth} onPress={() => onSelect(name)} onLongPress={name === 'Beats' ? onMarkBeat : undefined} />)}
   </ScrollView>;
 }
 export default function Editor() {
@@ -108,7 +114,11 @@ export default function Editor() {
     return () => { cancelled = true; };
   }, [projectId]);
   const [history, setHistory] = useState<Project[]>([]), [future, setFuture] = useState<Project[]>([]);
-  const [selected, setSelected] = useState<string>(), [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [menu, setMenu] = useState(''), [text, setText] = useState(''), [expanded, setExpanded] = useState(false), [full, setFull] = useState(false);
+  const [selection, setSelection] = useState<{ id: string; linkedAudio: boolean }>();
+  const selected = selection?.id;
+  const linkedAudioSelected = selection?.linkedAudio ?? false;
+  const setSelected = useCallback((id?: string) => setSelection(id ? { id, linkedAudio: false } : undefined), []);
+  const [time, setTime] = useState(0), [playing, setPlaying] = useState(false), [menu, setMenu] = useState(''), [text, setText] = useState(''), [expanded, setExpanded] = useState(false), [full, setFull] = useState(false);
   const [activeTool, setActiveTool] = useState('Edit');
   const [seekRevision, setSeekRevision] = useState(0);
   const [canvasDraft, setCanvasDraft] = useState<{ id: string; pose: CanvasPose }>();
@@ -194,12 +204,24 @@ export default function Editor() {
     setSeekRevision(revision => revision + 1);
   }, []);
   const deselect = useCallback(() => {
-    setSelected(undefined);
+    setSelection(undefined);
     setCanvasDraft(undefined);
     setPanel('');
     setMenu('');
     setActiveTool('Edit');
   }, []);
+  useEffect(() => { if (selected && !item) deselect(); }, [deselect, item, selected]);
+  const selectTimeline = (key: string, linkedAudio = false) => {
+    const clip = latestProject.current?.items.find(i => i.id === key);
+    if (!clip || (key === selected && linkedAudio === linkedAudioSelected && menu)) return;
+    const audio = linkedAudio || clip.kind === 'audio';
+    setSelection({ id: key, linkedAudio });
+    setCanvasDraft(undefined);
+    setPanel('');
+    setMenu(audio ? 'Audio' : clip.kind === 'text' ? 'Text' : 'Edit');
+    setActiveTool(audio ? 'Volume' : clip.kind === 'text' ? 'Edit Text' : 'Split');
+    editorHaptic();
+  };
   const update = (next: Project) => {
     const prior = latestProject.current;
     if (!prior || next === prior || next.id !== prior.id) return;
@@ -209,7 +231,7 @@ export default function Editor() {
     latestProject.current = value;
     setProject(value);
     store.save(value);
-    void Haptics.selectionAsync().catch(() => {});
+    editorHaptic('confirm');
   };
   const undo = () => { if (!history.length || !project) return; const prior = history.at(-1)!; setHistory(xs => xs.slice(0, -1)); setFuture(xs => [...xs, project]); setProject(prior); store.save(prior); };
   const redo = () => { if (!future.length || !project) return; const next = future.at(-1)!; setFuture(xs => xs.slice(0, -1)); setHistory(xs => [...xs, project]); setProject(next); store.save(next); };
@@ -335,14 +357,14 @@ export default function Editor() {
   const choose = (name: string) => {
     if (!project) return;
     setActiveTool(name); setPanel(''); setField('');
-    if (name === 'Import audio') return void addAudio();
+    if (name === 'Sounds') { setPlaying(false); setLibrary('audio'); return; }
     if (['Font family', 'Edit Text', 'Text color', 'Font size'].includes(name) && item?.kind !== 'text') {
       Alert.alert('Select text', 'Choose a text layer first.'); return;
     }
     if (name === 'Font family') { setPlaying(false); setFontOpen(true); return; }
     if (name === 'Image') { setLibrary('background'); return; }
     if (name === 'Record') return void recordAudio();
-    if (name === 'Insert audio' || name === 'Insert overlay' || name === 'Replace') { setPlaying(false); setLibrary(name === 'Insert audio' ? 'audio' : name === 'Insert overlay' ? 'overlay' : 'replace'); return; }
+    if (name === 'Insert overlay' || name === 'Replace') { setPlaying(false); setLibrary(name === 'Insert overlay' ? 'overlay' : 'replace'); return; }
     if (name === 'Layer order') { setTracksOpen(true); return; }
     if (name === 'Crop') {
       if (item?.kind !== 'video') { Alert.alert('Select a video clip', 'Choose a main video clip to crop.'); return; }
@@ -360,7 +382,7 @@ export default function Editor() {
       setField(String(name === 'Speed' ? item.speed ?? 1 : name === 'Volume' ? item.volume ?? 1 : item.opacity ?? 1));
       return;
     }
-    if (name === 'Extract from clip' || name === 'Extract Audio') return void extractAudio();
+    if (name === 'Extract' || name === 'Extract Audio') return void extractAudio();
     if (name === 'Reduce Noise') return void extractAudio(true);
     if (name === 'Freeze') return void freezeFrame();
     if (name === 'Split') return run({ tool: 'split', targetId: selected, at: time });
@@ -440,7 +462,7 @@ export default function Editor() {
       : fit(previewWidth * .18, canvasHeight * .18, (source?.width ?? 16) / (source?.height ?? 9));
     return { id: clip.id, pose: displayPose(clip, layerPosition(clip, layers.indexOf(clip))), ...size, opacity: opacityOf(clip), mask: clip.mask?.shape };
   });
-  const focusedCanvasElement = canvasElements.find(layer => layer.id === selected);
+  const focusedCanvasElement = linkedAudioSelected ? undefined : canvasElements.find(layer => layer.id === selected);
   if (current && media) canvasElements.unshift({ id: current.id, pose: displayPose(current, { x: .5, y: .5 }),
     ...fit(previewWidth, canvasHeight, (media.width ?? 16) * (current.transform?.crop?.width ?? 1) / ((media.height ?? 9) * (current.transform?.crop?.height ?? 1))), opacity: opacityOf(current) });
   const advanceVideo = (clip: Item, sourceTime?: number) => {
@@ -482,6 +504,7 @@ export default function Editor() {
         if (!clip) return;
         setPlaying(false);
         setSelected(key);
+        if (key !== selected || linkedAudioSelected) editorHaptic();
         setPanel('');
         setMenu(clip.kind === 'text' ? 'Text' : 'Edit');
         setActiveTool(clip.kind === 'text' ? 'Edit Text' : 'Split');
@@ -492,7 +515,7 @@ export default function Editor() {
         if (!current?.items.some(item => item.id === id)) return;
         update({ ...current, items: current.items.map(item => item.id === id ? { ...item, transform: { ...item.transform, ...pose } } : item) });
       }} />}
-    {!fullScreen && activeAudio.map(({ item: audioItem, uri }) => <AudioLayer key={audioItem.id} uri={uri} item={panel === 'Volume' && audioItem.id === selected ? { ...audioItem, volume: Number(field) } : audioItem} time={time} playing={playing && !full} seekRevision={seekRevision} />)}
+    {!fullScreen && activeAudio.map(({ item: audioItem, uri }) => <AudioLayer key={audioItem.id} uri={uri} item={panel === 'Volume' && audioItem.id === selected ? { ...audioItem, volume: Number(field) } : audioItem} time={time} playing={playing} seekRevision={seekRevision} />)}
   </View></View>;
   return <KeyboardAvoidingView behavior={android ? undefined : 'padding'} style={{ flex: 1, backgroundColor: c.bg }}>
     <View style={{ minHeight: 62, paddingStart: 6, paddingEnd: 15, flexDirection: 'row', alignItems: 'center' }}>
@@ -528,15 +551,15 @@ export default function Editor() {
     </View>
     <View style={{ minHeight: 54, flexDirection: 'row', alignItems: 'center', paddingStart: 14, paddingEnd: 5 }}>
       <Text adjustsFontSizeToFit numberOfLines={1} style={{ color: c.text, flex: 1, fontWeight: '600', fontSize: 14, fontVariant: ['tabular-nums'] }}>{formatTime(time)}<Text style={{ color: c.muted, fontSize: 12 }}> / {formatTime(end(project))}</Text></Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={snap ? 'Disable snapping' : 'Enable snapping'} accessibilityState={{ selected: snap }} onPress={() => setSnap(!snap)} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={snap ? 'Disable snapping' : 'Enable snapping'} accessibilityState={{ selected: snap }} onPress={() => { setSnap(!snap); editorHaptic(); }} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
         <MaterialCommunityIcons name="magnet" size={22} color={snap ? c.blue : c.muted} />
       </Pressable>
       <Glyph label="Zoom out" icon="remove" onPress={() => setScale(v => Math.max(12, v / 1.25))} />
       <Glyph label="Zoom in" icon="add" onPress={() => setScale(v => Math.min(145, v * 1.25))} />
       <Glyph label={expanded ? 'Collapse timeline' : 'Expand timeline'} icon={expanded ? 'arrow-down' : 'arrow-up'} onPress={() => setExpanded(!expanded)} />
     </View>
-    <EditorTimeline project={project} selected={selected} time={time} playing={playing} scale={scale} setScale={setScale} onSeek={seek} onScrub={() => setPlaying(false)}
-      onSelect={setSelected} onDeselect={deselect} onMove={(key, delta) => update(moveItem(project, key, snap ? snappedMoveDelta(project, key, delta, 6 / scale) : delta))}
+    <EditorTimeline project={project} selected={selected} linkedAudioSelected={linkedAudioSelected} time={time} playing={playing} scale={scale} setScale={setScale} onSeek={seek} onScrub={() => setPlaying(false)}
+      onSelect={selectTimeline} onDeselect={deselect} onMove={(key, delta) => update(moveItem(project, key, snap ? snappedMoveDelta(project, key, delta, 6 / scale) : delta))}
       onTrim={(key, edge, delta) => update(trim(project, key, edge, delta))} onTracks={() => setTracksOpen(true)} />
     <MediaLibrary visible={!!library} mode={library ?? 'insert'} entries={project.media} onClose={() => setLibrary(null)}
       onAddAudio={() => void addAudio()} onAddMedia={items => update(addToLibrary(project, items))}
@@ -598,7 +621,7 @@ export default function Editor() {
     </ControlPanel>}
     <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: c.line, alignItems: 'center', backgroundColor: c.dock, paddingBottom: insets.bottom }}>
       {menu && <Glyph label="Back to tools" icon={android ? 'arrow-back' : 'chevron-back'} onPress={() => { Keyboard.dismiss(); setMenu(''); setPanel(''); setActiveTool(menu); }} />}
-      <ToolDock names={menu ? subtools[menu] : tools} selected={activeTool} recording={recording} onMarkBeat={() => run({ tool: 'beatMarker', at: time })} onSelect={name => {
+      <ToolDock names={menu === 'Audio' && item?.kind === 'audio' ? subtools.Audio.filter(tool => tool !== 'Extract') : menu ? subtools[menu] : tools} compact={menu === 'Audio'} selected={activeTool} recording={recording} onMarkBeat={() => run({ tool: 'beatMarker', at: time })} onSelect={name => {
         if (!menu && name === 'Aspect Ratio') { setPlaying(false); setAspectOpen(true); }
         else if (!menu) { setMenu(name); setActiveTool(subtools[name][0]); }
         else choose(name);

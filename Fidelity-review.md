@@ -40,3 +40,16 @@ CapCut documents selecting the source clip before extracting audio, positioning 
 Expo Video's iOS rate setter writes `AVPlayer.rate`. The editor writes it only during explicit playback, and the native clock no longer drives repeated seeks. Expo Audio exposes a native `setPlaybackRate` method while the underlying `playbackRate` property is read-only. [Expo Video](https://docs.expo.dev/versions/latest/sdk/video/), [Expo Audio](https://docs.expo.dev/versions/latest/sdk/audio/).
 
 Adjust, Reverse and Mask still need matched native preview and export implementations. Their unapplied controls are absent from this checkpoint. Blur and a full Android custom color panel need approved interaction references. The kit shows the older media picker for project creation. A name-only creation reference is needed before replacing that screen. Existing model detail states 38–45 and secondary Settings pages still require a separate reference comparison. The iOS custom color control is the OS color picker, and the Android compact palette uses the fixed app scheme.
+
+## Timeline audio and library feedback
+
+| App surface | Approved reference | Implementation |
+| --- | --- | --- |
+| Linked audio and separate audio clips | `17-Audio.png` in each platform and appearance | `EditorTimeline` selects the teal waveform as linked audio. `Editor` opens the approved Audio dock and uses the source clip's volume for linked audio. Independent clips keep their trim handles and have independent volume. Extract is an explicit operation. |
+| Media Library | `10-Library.png` in each platform and appearance | `MediaLibrary` keeps the full-page presentation requested after the kit. Tiwa's latest instruction replaces the old per-item Insert action with a single tap on the existing thumbnail card. Add More remains an import into the library. |
+
+The picker selection state in `07-Picker.png` belongs to device import. The kit does not show a batch-selection state or confirmation for insertion from Media Library. That state needs approval for both platforms. This revision debounces individual insertion until the library closes.
+
+iMovie exposes audio adjustments after selecting the timeline clip and requires a separate action to detach its source audio. CapCut also treats extraction as an explicit action. Inserting video targets the playhead and places overlays on a separate layer. [iMovie audio adjustments](https://support.apple.com/guide/imovie-iphone/knabf616edbf/ios), [iMovie edit audio clips](https://support.apple.com/guide/imovie-iphone/knaddae6c843/ios), [iMovie insert footage](https://support.apple.com/guide/imovie-iphone/knac787725/ios), [CapCut extract audio](https://www.capcut.com/resource/how-to-remove-or-mute-audio-from-a-video), [CapCut overlays](https://www.capcut.com/resource/how-to-add-capcut-overlays).
+
+Timeline feedback is triggered by a direct scrub crossing a major ruler mark or beat. Android sliders emit native feedback at coarse detents. SwiftUI sliders use system feedback on supported hardware. Playback, momentum scrolling and programmatic seeks do not use the timeline scrub feedback path. [Apple playing haptics](https://developer.apple.com/design/human-interface-guidelines/playing-haptics), [Expo Haptics](https://docs.expo.dev/versions/latest/sdk/haptics/).
