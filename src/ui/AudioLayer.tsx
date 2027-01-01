@@ -1,13 +1,24 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useAudioPlayer } from 'expo-audio';
 import { Item } from '@/core/model';
 
-export function AudioLayer({ uri, item, time, playing }: { uri: string; item: Item; time: number; playing: boolean }) {
+export function AudioLayer({ uri, item, time, playing, seekRevision }: { uri: string; item: Item; time: number; playing: boolean; seekRevision: number }) {
   const player = useAudioPlayer({ uri });
   const active = time >= item.start && time < item.start + item.duration;
-  const sourceTime = item.sourceStart + Math.max(0, time - item.start) * (item.speed ?? 1);
-  useEffect(() => { player.volume = item.volume ?? 1; player.playbackRate = Math.min(2, item.speed ?? 1); }, [player, item.volume, item.speed]);
-  useEffect(() => { if (active && Math.abs(player.currentTime - sourceTime) > .3) player.seekTo(sourceTime).catch(() => {}); }, [player, sourceTime, active]);
-  useEffect(() => { if (active && playing) player.play(); else player.pause(); }, [player, active, playing]);
+  const latest = useRef({ time, item });
+  latest.current = { time, item };
+  useEffect(() => { player.volume = item.volume ?? 1; player.setPlaybackRate(item.speed ?? 1); }, [player, item.volume, item.speed]);
+  useEffect(() => {
+    let cancelled = false;
+    const synchronize = async () => {
+      if (!active || !playing) player.pause();
+      if (!active) return;
+      const { time, item } = latest.current;
+      await player.seekTo(item.sourceStart + Math.max(0, time - item.start) * (item.speed ?? 1));
+      if (!cancelled && playing) player.play();
+    };
+    void synchronize().catch(() => {});
+    return () => { cancelled = true; };
+  }, [player, active, playing, seekRevision]);
   return null;
 }

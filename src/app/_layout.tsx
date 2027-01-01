@@ -19,7 +19,7 @@ function Navigation() {
   }, [dark]);
 
   return <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: c.bg }}>
-    <ThemeProvider value={dark ? DarkTheme : DefaultTheme}>
+    <ThemeProvider value={{ ...(dark ? DarkTheme : DefaultTheme), colors: { ...(dark ? DarkTheme.colors : DefaultTheme.colors), background: c.bg, card: c.surface, primary: c.blue, text: c.text, border: c.line } }}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg } }}>
         <Stack.Screen name="(tabs)" />

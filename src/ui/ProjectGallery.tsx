@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Alert, FlatList, Modal, Platform, Pressable, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { Alert, FlatList, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
+import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Project, end, id } from '@/core/model';
 import { useProjects } from '@/state/projects';
-import { Action, Glyph, usePalette } from './primitives';
+import { GlassControl, Glyph, usePalette } from './primitives';
 import { MediaThumb } from './MediaThumb';
+import { NativePanel } from './NativePanel';
+import { useTheme } from '@/state/theme';
 
 function cover(project: Project) {
   const first = [...project.items].sort((a, b) => a.start - b.start).find(item => item.kind === 'video' || item.kind === 'image');
@@ -38,7 +42,8 @@ const orders = ['Recently edited', 'Name', 'Longest first'] as const;
 export function ProjectGallery({ favorites = false }: { favorites?: boolean }) {
   const router = useRouter(), store = useProjects(), c = usePalette(), android = Platform.OS === 'android';
   const bottom = useSafeAreaInsets().bottom;
-  const { fontScale } = useWindowDimensions();
+  const { fontScale, height } = useWindowDimensions();
+  const { dark } = useTheme();
   const columns = fontScale > 1.45 ? 1 : 2;
   const [query, setQuery] = useState(''), [search, setSearch] = useState(false);
   const [order, setOrder] = useState<(typeof orders)[number]>(orders[0]), [sort, setSort] = useState(false);
@@ -47,13 +52,47 @@ export function ProjectGallery({ favorites = false }: { favorites?: boolean }) {
   const list = useMemo(() => store.projects.filter(p => (!favorites || p.favorite) && p.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) =>
     order === 'Name' ? a.name.localeCompare(b.name) : order === 'Longest first' ? end(b) - end(a) : b.updatedAt - a.updatedAt), [store.projects, favorites, query, order]);
   const close = () => { setDetails(undefined); setSort(false); };
+  const create = () => router.push('/picker');
+  const save = () => { if (project) store.save({ ...project, name: name.trim() || project.name }); close(); };
+  const duplicate = () => {
+    if (!project) return;
+    const now = Date.now();
+    store.save({ ...project, id: id(), name: `${project.name} copy`, favorite: false, createdAt: now, updatedAt: now });
+    close();
+  };
+  const remove = () => {
+    if (!project) return;
+    Alert.alert('Delete project?', project.name, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => { store.remove(project.id); close(); } },
+    ]);
+  };
+  const detailsAction = (icon: keyof typeof Ionicons.glyphMap, label: string, onPress: () => void, destructive = false) => {
+    const color = destructive ? (dark ? '#FF8787' : '#BA1A32') : android ? c.blue : c.text;
+    const content = <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
+      style={{ minHeight: 47, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 }}>
+      <Ionicons name={icon} size={18} color={color} /><Text style={{ color, fontSize: android ? 14 : 16, fontWeight: '600' }}>{label}</Text>
+    </Pressable>;
+    return android || destructive ? content : <GlassControl style={{ borderRadius: 24, backgroundColor: isLiquidGlassAvailable() ? 'transparent' : c.surface }}>{content}</GlassControl>;
+  };
+  const controls = <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+    <Glyph label={search ? 'Close search' : 'Search projects'} icon={search ? 'close' : 'search'} onPress={() => { setSearch(!search); setQuery(''); }} />
+    <Pressable accessibilityRole="button" accessibilityLabel="Sort projects" onPress={() => setSort(true)} style={{ width: android ? 48 : 44, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: android ? -8 : 0 }}>
+      {android ? <MaterialIcons name="sort" size={23} color={c.text} /> : <Ionicons name="filter-outline" size={23} color={c.text} />}
+    </Pressable>
+  </View>;
   return <View style={{ flex: 1, backgroundColor: c.bg }}>
     <View style={{ minHeight: android ? 68 : 64, paddingHorizontal: android ? 16 : 20, flexDirection: 'row', alignItems: 'center' }}>
       {search ? <TextInput autoFocus value={query} onChangeText={setQuery} accessibilityLabel="Search projects" placeholder="Search projects" placeholderTextColor={c.muted} style={{ flex: 1, minHeight: 48, fontSize: 17, color: c.text }} /> :
         <Text accessibilityRole="header" style={{ flex: 1, color: c.text, fontSize: android ? 24 : 34, fontWeight: android ? '400' : '700' }}>{favorites ? 'Favorites' : 'Projects'}</Text>}
-      <Glyph label={search ? 'Close search' : 'Search projects'} icon={search ? 'close' : 'search'} onPress={() => { setSearch(!search); setQuery(''); }} />
-      <Pressable accessibilityRole="button" accessibilityLabel="Sort projects" onPress={() => setSort(true)} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: -8 }}><MaterialIcons name="sort" size={23} color={c.text} /></Pressable>
+      {android ? controls : <GlassControl style={{ borderRadius: 24, backgroundColor: isLiquidGlassAvailable() ? 'transparent' : c.surface }}>{controls}</GlassControl>}
     </View>
+    {!android && !favorites && <GlassControl tint="#1BAAFF" style={{ borderRadius: 28, marginHorizontal: 20, marginTop: 6, marginBottom: 15, backgroundColor: isLiquidGlassAvailable() ? 'transparent' : '#1BAAFF' }}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Create Project" onPress={create}
+        style={{ minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14 }}>
+        <Ionicons name="add" color="#032439" size={25} /><Text style={{ color: '#032439', fontSize: 17, fontWeight: '600' }}>Create Project</Text>
+      </Pressable>
+    </GlassControl>}
     <FlatList key={columns} data={list} keyExtractor={p => p.id} numColumns={columns} keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ flexGrow: 1, paddingHorizontal: android ? 16 : 20, paddingTop: 8, paddingBottom: 88, gap: 17 }}
       columnWrapperStyle={columns === 2 ? { gap: 12 } : undefined}
@@ -71,37 +110,46 @@ export function ProjectGallery({ favorites = false }: { favorites?: boolean }) {
           </View>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`Project details for ${item.name}`} onPress={() => { setName(item.name); setDetails(item.id); }} style={{ position: 'absolute', end: -5, bottom: -2, width: 48, height: 48, alignItems: 'flex-end', justifyContent: 'center', paddingEnd: 5 }}>
-          <MaterialIcons name="more-vert" size={21} color={c.muted} />
+          <MaterialIcons name={android ? 'more-vert' : 'more-horiz'} size={21} color={c.muted} />
         </Pressable>
       </View>} />
-    {!favorites && <View style={{ position: 'absolute', end: 16, bottom: 16 }}>
-      {android ? <Pressable accessibilityRole="button" onPress={() => router.push('/picker')} android_ripple={{ color: c.onTonal + '18' }} style={{ flexDirection: 'row', alignItems: 'center', gap: 9, height: 56, paddingHorizontal: 16, backgroundColor: c.tonal, elevation: 3, borderRadius: 16 }}>
+    {android && !favorites && <View style={{ position: 'absolute', end: 16, bottom: 16 }}>
+      <Pressable accessibilityRole="button" onPress={create} android_ripple={{ color: c.onTonal + '18' }} style={{ flexDirection: 'row', alignItems: 'center', gap: 9, height: 56, paddingHorizontal: 16, backgroundColor: c.tonal, elevation: 3, borderRadius: 16 }}>
         <MaterialIcons name="add" size={23} color={c.onTonal} /><Text style={{ color: c.onTonal, fontSize: 15, fontWeight: '600' }}>Create project</Text>
-      </Pressable> : <Action icon="add" label="Create project" primary onPress={() => router.push('/picker')} />}
+      </Pressable>
     </View>}
-    <Modal visible={sort || !!project} transparent animationType="slide" onRequestClose={close} statusBarTranslucent navigationBarTranslucent>
-      <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0006' }}>
-        <Pressable accessibilityLabel="Dismiss" onPress={close} style={{ flex: 1 }} />
-        <View style={{ paddingHorizontal: 24, paddingBottom: bottom + 12, borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: c.panel }}>
-          <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: c.muted, opacity: .6, alignSelf: 'center', marginTop: 7 }} />
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}>
-            <Text accessibilityRole="header" style={{ flex: 1, color: c.text, fontSize: 22 }}>{sort ? 'Sort projects' : 'Project Details'}</Text>
-            <Glyph icon="close" label="Close" onPress={close} />
-            {project && <Action icon="checkmark" label="Save" primary onPress={() => { store.save({ ...project, name: name.trim() || project.name }); close(); }} />}
-          </View>
+    <NativePanel visible={sort || !!project} onDismiss={close} fraction={sort ? .37 : .60}>
+      <View style={{ maxHeight: height * .84, flexShrink: 1, paddingHorizontal: android ? 24 : 16 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: android ? 0 : 6, paddingBottom: 11 }}>
+          {!android && <GlassControl style={{ borderRadius: 24, backgroundColor: isLiquidGlassAvailable() ? 'transparent' : c.surface }}><Glyph icon="close" label="Close" onPress={close} /></GlassControl>}
+          <Text accessibilityRole="header" style={{ flex: 1, color: c.text, fontSize: android ? 21 : 17, fontWeight: android ? '400' : '600', textAlign: android ? 'left' : 'center' }}>{sort ? 'Sort projects' : 'Project Details'}</Text>
+          {android && <Glyph icon="close" label="Close" onPress={close} />}
+          {project ? <GlassControl tint="#1BAAFF" style={{ borderRadius: 24, backgroundColor: !android && isLiquidGlassAvailable() ? 'transparent' : android ? c.blue : '#1BAAFF' }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Save project details" onPress={save} style={{ width: 46, height: 46, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="checkmark" color={android ? c.onPrimary : '#032439'} size={24} />
+            </Pressable>
+          </GlassControl> : !android && <View style={{ width: 48 }} />}
+        </View>
+        <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }} contentContainerStyle={{ paddingBottom: android ? 18 : bottom + 9 }}>
           {sort && orders.map(value => <Pressable key={value} accessibilityRole="radio" accessibilityState={{ checked: value === order }} onPress={() => { setOrder(value); close(); }} style={{ minHeight: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={{ color: c.text, fontSize: 16 }}>{value}</Text><MaterialIcons name={value === order ? 'radio-button-checked' : 'radio-button-unchecked'} size={22} color={value === order ? c.blue : c.muted} />
           </Pressable>)}
           {project && <>
             <ProjectCover project={project} large />
-            <Text style={{ color: c.muted, textAlign: 'center', marginVertical: 14 }}>{projectDate(project.updatedAt)} · {duration(project)}</Text>
-            <TextInput value={name} onChangeText={setName} accessibilityLabel="Project name" selectTextOnFocus style={{ color: c.text, borderWidth: 1, borderColor: c.muted, borderRadius: 5, paddingHorizontal: 14, minHeight: 48, fontSize: 16 }} />
-            <Action icon={project.favorite ? 'heart' : 'heart-outline'} label={project.favorite ? 'Remove from Favorites' : 'Add to Favorites'} onPress={() => store.save({ ...project, favorite: !project.favorite })} />
-            <Action icon="copy-outline" label="Duplicate project" onPress={() => { const now = Date.now(); store.save({ ...project, id: id(), name: `${project.name} copy`, favorite: false, createdAt: now, updatedAt: now }); close(); }} />
-            <Action icon="trash-outline" label="Delete project" onPress={() => Alert.alert('Delete project?', project.name, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => { store.remove(project.id); close(); } }])} />
+            <Text style={{ color: c.muted, textAlign: 'center', marginVertical: 16 }}>{projectDate(project.updatedAt)} · {duration(project)}</Text>
+            <View style={{ minHeight: 47, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, borderWidth: android || dark ? 1 : 0, borderColor: c.muted, borderRadius: android ? 5 : 15, backgroundColor: android ? 'transparent' : dark ? c.track : '#FFFFFF' }}>
+              <Text style={{ color: c.muted, fontSize: 16 }}>Name</Text>
+              <TextInput value={name} onChangeText={setName} accessibilityLabel="Project name" selectTextOnFocus maxLength={48} onSubmitEditing={save}
+                returnKeyType="done" style={{ flex: 1, minHeight: 46, color: c.text, fontSize: 16, textAlign: 'right' }} />
+            </View>
+            <View style={{ gap: 9, paddingTop: 16 }}>
+              {detailsAction(project.favorite ? 'heart' : 'heart-outline', project.favorite ? 'Remove from Favorites' : 'Add to Favorites', () => store.save({ ...project, favorite: !project.favorite }))}
+              {detailsAction('copy-outline', 'Duplicate project', duplicate)}
+              {detailsAction('trash-outline', 'Delete project', remove, true)}
+            </View>
           </>}
-        </View>
+        </ScrollView>
       </View>
-    </Modal>
+    </NativePanel>
   </View>;
 }

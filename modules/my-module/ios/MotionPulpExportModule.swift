@@ -18,6 +18,10 @@ struct ExportClip: Record {
   @Field var speed: Double = 1
   @Field var volume: Double = 1
   @Field var crop: ClipCrop? = nil
+  @Field var opacity: Double = 1
+  @Field var rotation: Double = 0
+  @Field var mirrorX: Bool = false
+  @Field var mirrorY: Bool = false
 }
 struct ExportLayer: Record {
   @Field var kind: String = ""
@@ -49,13 +53,106 @@ struct ExportComposition: Record {
   @Field var durationMs: Int = 0
   @Field var width: Int = 0
   @Field var height: Int = 0
+  @Field var backgroundColor: String = "#000000"
 }
 
 public class MotionPulpExportModule: Module {
+  private func writeFreezeClip(source: URL, time: Double, output: URL, promise: Promise) throws {
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 1920, height: 1920)
+    generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 120)
+    generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 120)
+    let image = try generator.copyCGImage(at: CMTime(seconds: time, preferredTimescale: 60_000), actualTime: nil)
+    let width = max(2, image.width / 2 * 2), height = max(2, image.height / 2 * 2)
+    let attributes: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+      kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+      kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true]
+    var pixels: CVPixelBuffer?
+    guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pixels) == kCVReturnSuccess,
+          let pixels else { promise.reject("FREEZE", "Could not allocate the still frame"); return }
+    CVPixelBufferLockBaseAddress(pixels, [])
+    let bitmap = CGContext(data: CVPixelBufferGetBaseAddress(pixels), width: width, height: height,
+                           bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels), space: CGColorSpaceCreateDeviceRGB(),
+                           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    bitmap?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    CVPixelBufferUnlockBaseAddress(pixels, [])
+    guard bitmap != nil else { promise.reject("FREEZE", "Could not render the still frame"); return }
+    let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
+    let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attributes)
+    guard writer.canAdd(input) else { promise.reject("FREEZE", "Could not configure the video encoder"); return }
+    writer.add(input)
+    guard writer.startWriting() else { promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not start the video encoder"); return }
+    writer.startSession(atSourceTime: .zero)
+    let queue = DispatchQueue(label: "app.motionpulp.freeze-writer")
+    var frame: Int64 = 0
+    input.requestMediaDataWhenReady(on: queue) {
+      while input.isReadyForMoreMediaData && frame < 90 {
+        guard adapter.append(pixels, withPresentationTime: CMTime(value: frame, timescale: 30)) else {
+          writer.cancelWriting()
+          try? FileManager.default.removeItem(at: output)
+          promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not encode the still frame")
+          return
+        }
+        frame += 1
+      }
+      if frame == 90 {
+        frame += 1
+        writer.endSession(atSourceTime: CMTime(value: 90, timescale: 30))
+        input.markAsFinished()
+        writer.finishWriting {
+          if writer.status == .completed { promise.resolve(nil) }
+          else { try? FileManager.default.removeItem(at: output); promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not save the freeze clip") }
+        }
+      }
+    }
+  }
+  private func writeCleanAudio(input: URL, output: URL) throws {
+    let source = try AVAudioFile(forReading: input, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let format = source.processingFormat
+    let channels = Int(format.channelCount)
+    let destination = try AVAudioFile(forWriting: output, settings: [
+      AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
+      AVNumberOfChannelsKey: channels,
+    ], commonFormat: .pcmFormatFloat32, interleaved: false)
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192),
+          let samples = buffer.floatChannelData, channels > 0 else {
+      throw NSError(domain: "MotionPulp", code: 17, userInfo: [NSLocalizedDescriptionKey: "Could not decode the audio file"])
+    }
+    let cutoff = Float(exp(-2 * Double.pi * 78 / format.sampleRate))
+    let attack = Float(1 - exp(-1 / (0.008 * format.sampleRate)))
+    let release = Float(1 - exp(-1 / (0.12 * format.sampleRate)))
+    var previous = Array(repeating: Float(0), count: channels)
+    var filtered = Array(repeating: Float(0), count: channels)
+    var envelope: Float = 0
+    var gain: Float = 1
+    while source.framePosition < source.length {
+      try source.read(into: buffer)
+      if buffer.frameLength == 0 { break }
+      for frame in 0..<Int(buffer.frameLength) {
+        var peak: Float = 0
+        for channel in 0..<channels {
+          let signal = samples[channel][frame]
+          filtered[channel] = cutoff * (filtered[channel] + signal - previous[channel])
+          previous[channel] = signal
+          peak = max(peak, abs(filtered[channel]))
+        }
+        envelope += (peak - envelope) * (peak > envelope ? attack : release)
+        let knee = min(1, max(0, (envelope - 0.012) / 0.032))
+        let target = 0.18 + 0.82 * knee * knee * (3 - 2 * knee)
+        gain += (target - gain) * (target > gain ? attack : release)
+        for channel in 0..<channels { samples[channel][frame] = filtered[channel] * gain }
+      }
+      try destination.write(from: buffer)
+    }
+  }
   private func color(_ value: String) -> UIColor {
     let hex = value.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-    guard hex.count == 6, let number = Int(hex, radix: 16) else { return .white }
-    return UIColor(red: CGFloat((number >> 16) & 255) / 255, green: CGFloat((number >> 8) & 255) / 255, blue: CGFloat(number & 255) / 255, alpha: 1)
+    guard hex.count == 6 || hex.count == 8, let number = UInt32(hex, radix: 16) else { return .white }
+    let rgb = hex.count == 8 ? number >> 8 : number
+    let alpha = hex.count == 8 ? CGFloat(number & 255) / 255 : 1
+    return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha)
   }
 
   private func textImage(_ layer: ExportLayer, width: CGFloat) -> CGImage? {
@@ -88,8 +185,8 @@ public class MotionPulpExportModule: Module {
       bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
     } else { bitmap = nil }
     guard let image = bitmap else { return nil }
-    let size = CGSize(width: output.width * (layer.kind == "text" ? 0.55 : 0.42) * layer.scale,
-                      height: output.height * (layer.kind == "text" ? 0.25 : 0.42) * layer.scale)
+    let size = CGSize(width: output.width * (layer.kind == "text" ? 0.55 : 0.18) * layer.scale,
+                      height: output.height * (layer.kind == "text" ? 0.25 : 0.18) * layer.scale)
     let result = CALayer()
     result.contents = image
     result.contentsGravity = .resizeAspect
@@ -166,6 +263,73 @@ public class MotionPulpExportModule: Module {
           if reader.status == .failed { promise.reject("AUDIO", reader.error?.localizedDescription ?? "Could not decode audio") }
           else { promise.resolve(peaks) }
         } catch { promise.reject("AUDIO", error.localizedDescription) }
+      }
+    }
+    AsyncFunction("mediaDurationAsync") { (uri: String, promise: Promise) in
+      guard let url = URL(string: uri), url.isFileURL else { promise.reject("MEDIA", "Choose a local audio file"); return }
+      Task {
+        do {
+          let duration = try await AVURLAsset(url: url).load(.duration).seconds
+          guard duration.isFinite && duration > 0 else { promise.reject("MEDIA", "The audio file has no duration"); return }
+          promise.resolve(duration)
+        } catch { promise.reject("MEDIA", error.localizedDescription) }
+      }
+    }
+    AsyncFunction("extractAudioAsync") { (source: String, destination: String, promise: Promise) in
+      guard let input = URL(string: source), input.isFileURL,
+            let output = URL(string: destination), output.isFileURL,
+            !FileManager.default.fileExists(atPath: output.path) else {
+        promise.reject("AUDIO", "Choose readable local media and a new audio file"); return
+      }
+      Task {
+        do {
+          let asset = AVURLAsset(url: input)
+          guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else {
+            promise.reject("AUDIO", "This clip has no audio track"); return
+          }
+          guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            promise.reject("AUDIO", "Could not create the audio exporter"); return
+          }
+          session.outputURL = output
+          session.outputFileType = .m4a
+          session.exportAsynchronously {
+            if session.status == .completed { promise.resolve(nil) }
+            else {
+              try? FileManager.default.removeItem(at: output)
+              promise.reject("AUDIO", session.error?.localizedDescription ?? "Could not extract audio")
+            }
+          }
+        } catch {
+          try? FileManager.default.removeItem(at: output)
+          promise.reject("AUDIO", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("cleanAudioAsync") { (source: String, destination: String, promise: Promise) in
+      guard let input = URL(string: source), input.isFileURL,
+            let output = URL(string: destination), output.isFileURL,
+            !FileManager.default.fileExists(atPath: output.path) else {
+        promise.reject("AUDIO", "Choose readable local media and a new audio file"); return
+      }
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          try self.writeCleanAudio(input: input, output: output)
+          promise.resolve(nil)
+        } catch {
+          try? FileManager.default.removeItem(at: output)
+          promise.reject("AUDIO", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("writeFreezeClipAsync") { (source: String, time: Double, destination: String, promise: Promise) in
+      guard let input = URL(string: source), input.isFileURL, time.isFinite, time >= 0,
+            let output = URL(string: destination), output.isFileURL,
+            !FileManager.default.fileExists(atPath: output.path) else {
+        promise.reject("FREEZE", "Choose a frame from a local video"); return
+      }
+      DispatchQueue.global(qos: .userInitiated).async {
+        do { try self.writeFreezeClip(source: input, time: time, output: output, promise: promise) }
+        catch { try? FileManager.default.removeItem(at: output); promise.reject("FREEZE", error.localizedDescription) }
       }
     }
     AsyncFunction("videoDisplaySizeAsync") { (uri: String, promise: Promise) in
@@ -275,8 +439,12 @@ public class MotionPulpExportModule: Module {
             let transform = sourceVideo.preferredTransform
               .concatenating(CGAffineTransform(translationX: -displayCrop.minX, y: -displayCrop.minY))
               .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-              .concatenating(CGAffineTransform(translationX: dx, y: dy))
+              .concatenating(CGAffineTransform(translationX: dx - outputSize.width / 2, y: dy - outputSize.height / 2))
+              .concatenating(CGAffineTransform(scaleX: clip.mirrorX ? -1 : 1, y: clip.mirrorY ? -1 : 1))
+              .concatenating(CGAffineTransform(rotationAngle: CGFloat(clip.rotation) * .pi / 180))
+              .concatenating(CGAffineTransform(translationX: outputSize.width / 2, y: outputSize.height / 2))
             baseInstruction.setTransform(transform, at: cursor)
+            baseInstruction.setOpacity(Float(clip.opacity), at: cursor)
             if let sourceAudio = asset.tracks(withMediaType: .audio).first {
               try baseAudio.insertTimeRange(range, of: sourceAudio, at: cursor)
               baseAudio.scaleTimeRange(CMTimeRange(start: cursor, duration: length), toDuration: outputLength)
@@ -306,14 +474,14 @@ public class MotionPulpExportModule: Module {
               track.scaleTimeRange(CMTimeRange(start: start, duration: sourceLength), toDuration: outputLength)
               let instruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
               let oriented = CGRect(origin: .zero, size: source.naturalSize).applying(source.preferredTransform).standardized
-              let target = CGSize(width: outputSize.width * 0.42 * layer.scale, height: outputSize.height * 0.42 * layer.scale)
+              let target = CGSize(width: outputSize.width * 0.18 * layer.scale, height: outputSize.height * 0.18 * layer.scale)
               let fit = min(target.width / oriented.width, target.height / oriented.height)
-              let center = CGPoint(x: outputSize.width * layer.x, y: outputSize.height * (1 - layer.y))
+              let center = CGPoint(x: outputSize.width * layer.x, y: outputSize.height * layer.y)
               let transform = source.preferredTransform
-                .concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+                .concatenating(CGAffineTransform(translationX: -oriented.midX, y: -oriented.midY))
                 .concatenating(CGAffineTransform(scaleX: fit * (layer.mirrorX ? -1 : 1), y: fit * (layer.mirrorY ? -1 : 1)))
                 .concatenating(CGAffineTransform(rotationAngle: CGFloat(layer.rotation) * .pi / 180))
-                .concatenating(CGAffineTransform(translationX: center.x - oriented.width * fit / 2, y: center.y - oriented.height * fit / 2))
+                .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
               instruction.setTransform(transform, at: start)
               instruction.setOpacity(Float(layer.opacity), at: start)
               instruction.setOpacity(0, at: CMTimeAdd(start, outputLength))
@@ -330,6 +498,7 @@ public class MotionPulpExportModule: Module {
           }
           let instruction = AVMutableVideoCompositionInstruction()
           instruction.timeRange = CMTimeRange(start: .zero, duration: total)
+          instruction.backgroundColor = self.color(plan.backgroundColor).cgColor
           instruction.layerInstructions = overlayInstructions.sorted { $0.0 > $1.0 }.map { $0.1 } + [baseInstruction]
           let videoComposition = AVMutableVideoComposition()
           videoComposition.renderSize = outputSize
@@ -357,6 +526,7 @@ public class MotionPulpExportModule: Module {
           session.outputFileType = .mp4
           session.videoComposition = videoComposition
           session.audioMix = mix
+          session.audioTimePitchAlgorithm = .spectral
           session.exportAsynchronously {
             if session.status == .completed { promise.resolve(output.absoluteString) }
             else { promise.reject("EXPORT", session.error?.localizedDescription ?? "Layered video export failed") }

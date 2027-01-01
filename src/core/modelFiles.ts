@@ -3,7 +3,7 @@ import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 import { Directory, DownloadTask, File, Paths, type DownloadPauseState } from 'expo-file-system';
 import { getPreference, setPreference } from '@/state/theme';
-import { LocalModel, findModel, modelBytes, modelUrl } from './modelCatalog';
+import { LOCAL_MODELS, LocalModel, findModel, modelBytes, modelUrl } from './modelCatalog';
 
 export type ModelProgress = { modelId: string; fileIndex: number; bytesWritten: number; totalBytes: number; state: 'downloading' | 'verifying' | 'paused' | 'installed' };
 const tasks = new Map<string, DownloadTask>();
@@ -76,5 +76,9 @@ export function deleteModel(m: LocalModel) {
   if (tasks.has(m.id)) throw new Error('Cancel the download before deleting this model.');
   const dir = folder(m); if (dir.exists) dir.delete();
   setPreference(pauseKey(m), '');
-  if (selectedModel()?.id === m.id) setPreference('selectedModel', '');
+  if (selectedModel()?.id === m.id) {
+    const fallback = LOCAL_MODELS.find(candidate => candidate.id !== m.id && installedModel(candidate));
+    setPreference('selectedModel', fallback?.id ?? '');
+    if (!fallback) setPreference('autoAnalyzeClips', 'false');
+  }
 }

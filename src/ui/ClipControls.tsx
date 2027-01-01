@@ -1,7 +1,7 @@
 import { ReactNode, useRef } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { Slider } from '@expo/ui/community/slider';
+import { NativeValueSlider } from './NativeValueSlider';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { Crop } from '@/core/model';
 import { usePalette } from './primitives';
@@ -26,9 +26,7 @@ export function ValueSlider({ name, value, min, max, step, output, onChange }: {
   const c = usePalette();
   return <View style={{ flexDirection: 'row', minHeight: 44, alignItems: 'center', gap: 9 }}>
     <Text style={{ minWidth: 60, color: c.text, fontSize: 14 }}>{name}</Text>
-    <Slider style={{ flex: 1, height: 44 }} accessibilityLabel={name} testID={name.toLowerCase() + '-slider'}
-      minimumValue={min} maximumValue={max} step={step} value={clamp(value, min, max)}
-      minimumTrackTintColor={c.blue} maximumTrackTintColor={c.line} thumbTintColor={c.blue} onValueChange={onChange} />
+    <NativeValueSlider name={name} value={clamp(value, min, max)} min={min} max={max} step={step} onChange={onChange} />
     <Text style={{ color: c.blue, textAlign: 'right', minWidth: 46, fontVariant: ['tabular-nums'], fontWeight: '600' }}>{output}</Text>
   </View>;
 }
@@ -69,12 +67,24 @@ export function CropHandles({ value, onChange, width, height }: { value: Crop; o
 
 export function CropRatios({ ratio, onChange }: { ratio: number; onChange: (value: Crop) => void }) {
   const c = usePalette();
+  const presets = [
+    { name: 'Original' },
+    { name: 'TikTok', width: 9, height: 16 },
+    { name: 'Reels', width: 9, height: 16 },
+    { name: 'Shorts', width: 9, height: 16 },
+    { name: 'YouTube', width: 16, height: 9 },
+    { name: 'Instagram portrait', width: 4, height: 5 },
+    { name: 'Instagram square', width: 1, height: 1 },
+  ];
   return <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-    {(['Original', '1:1', '4:5', '16:9', '9:16'] as const).map(label => <Pressable key={label} accessibilityRole="button" onPress={() => {
-      if (label === 'Original') return onChange(FULL_CROP);
-      const [w, h] = label.split(':').map(Number);
+    {presets.map(({ name, width: w, height: h }) => <Pressable key={name} accessibilityRole="button" accessibilityLabel={w && h ? `${name}, ${w} by ${h}` : name} onPress={() => {
+      if (!w || !h) return onChange(FULL_CROP);
       const width = Math.min(1, w / h / ratio), height = Math.min(1, ratio / (w / h));
       onChange({ x: (1 - width) / 2, y: (1 - height) / 2, width, height });
-    }} style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}><Text style={{ color: c.blue, fontWeight: '600' }}>{label}</Text></Pressable>)}
+    }} style={{ minWidth: 75, minHeight: 62, paddingHorizontal: 6, paddingVertical: 4, alignItems: 'center', justifyContent: 'center', gap: 3 }}>
+      {w && h ? <View style={{ width: 24 * w / Math.max(w, h), height: 24 * h / Math.max(w, h), borderWidth: 1.5, borderColor: c.blue, borderRadius: 2 }} /> : <MaterialIcons name="crop-free" color={c.blue} size={25} />}
+      <Text style={{ color: c.text, fontSize: 12, textAlign: 'center' }}>{name}</Text>
+      {w && h && <Text style={{ color: c.muted, fontSize: 10 }}>{w}:{h}</Text>}
+    </Pressable>)}
   </ScrollView>;
 }

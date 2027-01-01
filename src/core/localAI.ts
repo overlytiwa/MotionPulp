@@ -2,8 +2,17 @@ import { Platform } from 'react-native';
 import { File } from 'expo-file-system';
 import type { RNLlamaMessagePart } from 'llama.rn';
 import { applyTool, parseSingleToolOutput, ToolCommand } from './commands';
-import { Item, Project } from './model';
+import { Item, Media, Project } from './model';
 import { selectedModel, verifyModel } from './modelFiles';
+import { extractClipAudio } from './audioImport';
+import { getPreference } from '@/state/theme';
+
+let inference = Promise.resolve<unknown>(undefined);
+function runSerial<T>(work: () => Promise<T>) {
+  const result = inference.then(work);
+  inference = result.catch(() => {});
+  return result;
+}
 
 type Sample = { label: string; uri: string; temporary: boolean };
 function visualTargets(project: Project, selectedId?: string): Item[] {
@@ -52,7 +61,11 @@ const TOOL_SCHEMA = {
   },
 };
 
-export async function runOneLocalEdit(project: Project, prompt: string, selectedId?: string): Promise<{ project: Project; command: ToolCommand }> {
+export function runOneLocalEdit(project: Project, prompt: string, selectedId?: string): Promise<{ project: Project; command: ToolCommand }> {
+  return runSerial(() => editWithModel(project, prompt, selectedId));
+}
+
+async function editWithModel(project: Project, prompt: string, selectedId?: string): Promise<{ project: Project; command: ToolCommand }> {
   if (!prompt.trim()) throw new Error('Describe one edit first.');
   const model = selectedModel();
   if (!model) throw new Error('Install and select an on-device model in Settings.');
@@ -65,7 +78,7 @@ export async function runOneLocalEdit(project: Project, prompt: string, selected
     if (!(await context.initMultimodal({ path: files.projector, use_gpu: Platform.OS === 'ios', image_max_tokens: 512 }))) throw new Error('This model could not load its vision projector on this device.');
     if (!(await context.getMultimodalSupport()).vision) throw new Error('This model does not provide visual input on this device.');
     const inventory = project.items.map(i => ({ id: i.id, kind: i.kind, start: Number(i.start.toFixed(2)), duration: Number(i.duration.toFixed(2)), text: i.text }));
-    const media = project.media.map(m => ({ id: m.id, type: m.type, name: m.name, duration: m.duration }));
+    const media = project.media.map(m => ({ id: m.id, type: m.type, name: m.name, duration: m.duration, localDescription: m.localDescription }));
     const parts: RNLlamaMessagePart[] = [{ type: 'text', text: `Request: ${prompt.trim()}\nSelected item: ${selectedId ?? 'none'}\nTimeline items: ${JSON.stringify(inventory)}\nMedia library: ${JSON.stringify(media)}\nVisual samples: ${samples.map(s => s.label).join('; ') || 'none'}. Return one JSON tool object. Do not combine actions or return an array.` }];
     for (const sample of samples) parts.push({ type: 'text', text: sample.label }, { type: 'image_url', image_url: { url: sample.uri } });
     const result = await context.completion({ messages: [
@@ -74,9 +87,35 @@ export async function runOneLocalEdit(project: Project, prompt: string, selected
     ], response_format: { type: 'json_schema', json_schema: { strict: true, schema: TOOL_SCHEMA } }, temperature: 0, n_predict: 256 });
     const command = parseSingleToolOutput(result.text || result.content);
     if (!supported.has(command.tool)) throw new Error('This edit is unavailable for on-device AI.');
-    return { project: applyTool(project, command), command };
+    const resultProject = command.tool === 'extractAudio' ? await extractClipAudio(project, command.targetId) : applyTool(project, command);
+    return { project: resultProject, command };
   } finally {
     if (context) await context.release();
     for (const sample of samples) if (sample.temporary) { const file = new File(sample.uri); if (file.exists) file.delete(); }
   }
+}
+
+export function analyzeImportedMedia(media: Media) {
+  return runSerial(async () => {
+    if (getPreference('autoAnalyzeClips', 'false') !== 'true' || media.type === 'audio') return;
+    const model = selectedModel();
+    if (!model) return;
+    const files = await verifyModel(model);
+    const { default: native } = await import('../../modules/my-module/src/MotionPulpExportModule');
+    const frames = media.type === 'image' ? [await native.sampleImageAsync(media.uri)]
+      : await native.sampleVideoFramesAsync(media.uri, [.14, .52, .88].map(fraction => Math.max(0, Math.min(media.duration - .02, media.duration * fraction))));
+    let context: import('llama.rn').LlamaContext | undefined;
+    try {
+      const { initLlama } = await import('llama.rn');
+      context = await initLlama({ model: files.model, n_ctx: 4096, n_batch: 512, n_gpu_layers: Platform.OS === 'ios' ? 99 : 0, ctx_shift: false });
+      if (!(await context.initMultimodal({ path: files.projector, use_gpu: Platform.OS === 'ios', image_max_tokens: 512 }))) return;
+      const content: RNLlamaMessagePart[] = [{ type: 'text', text: 'Describe only what is visible in these ordered frames in one short sentence.' }];
+      frames.forEach(uri => content.push({ type: 'image_url', image_url: { url: uri } }));
+      const response = await context.completion({ messages: [{ role: 'user', content }], temperature: 0, n_predict: 64 });
+      return (response.text || response.content).trim().slice(0, 240) || undefined;
+    } finally {
+      if (context) await context.release();
+      for (const uri of frames) { const file = new File(uri); if (file.exists) file.delete(); }
+    }
+  });
 }

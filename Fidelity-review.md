@@ -19,3 +19,24 @@ The x86_64 APK from `f732566` passed release lint and Android signature verifica
 TypeScript, project and export contract tests, and Expo Router JS bundles can be checked independently of rendering. The Android software emulator and native compiler require separate checks. On a device, compare Projects empty and populated, library and picker, the stacked editor in both themes, crop, speed, settings and model states against the source kit. Check standalone and layered MP4 dimensions using the rotation-tagged portrait, landscape and odd-aspect original clips. Check persistence after reopening and confirm stack order in the rendered file.
 
 Full fidelity is pending device review. Some contextual panels and settings drill-downs, and advanced rendering effects remain incomplete. The renderers still need runtime verification of crop geometry, linked and mixed audio, overlapping layer order and actual MP4 dimensions. The iOS layer compositor currently renders image and text overlays over video layers. Local model runtime and visual analysis still need hardware verification.
+
+## Device feedback revision
+
+The approved kit images were opened for iOS light, iOS dark, Android light and Android dark before the corresponding layout work. Paths below are relative to `MotionPulp/Screens/<platform>-<appearance>/`. Tiwa's later instructions supersede the reference's empty-editor copy, unlabeled iOS tools, gray dark pages and generic crop ratios.
+
+| App surface | Approved reference | Implementation |
+| --- | --- | --- |
+| Projects | `03-Projects.png` | `ProjectGallery`. iOS places the sky-blue glass Create Project action above the grid and groups search and sort in one glass control. Android retains its extended FAB. |
+| Project Details | `30-Details.png` | `ProjectGallery` and `NativePanel`. Platform sheet, thumbnail and metadata, inline name field, compact save control and existing project actions. |
+| Settings overview | `05-Settings.png` | `src/app/(tabs)/settings/index.ios.tsx`. SwiftUI Form rows, actual values, colored symbols, compact grouped surfaces and native switch. |
+| Models and device storage | `37-Models.png`, `46-Device.png` | `ModelsPanel` and `preference/[name]`. Model status reads installed files, connectivity and actual storage. |
+| Editor, empty state and audio tools | `09-Empty.png`, `11-Editor.png`, `12-Edit.png`, `17-Audio.png`, `28-Stack.png` | `ClipPreview`, `EditorTimeline`, `MediaThumb` and editor screen. Native playback clock, restored frame extraction, actual audio files and labeled contextual controls. |
+| Text and canvas engagement | `14-Text.png` | `CanvasControls`, editor and native sliders. Selection follows layer order, live transform drafts commit to project history and the native keyboard reserves editing space. |
+| Fonts | `15-Fonts.png` | `FontPanel` and `NativePanel`. Platform sheet and real font previews loaded from installed files or the licensed catalog. |
+| Aspect ratio | `18-Ratio.png` | `AspectPanel`. Native modal presentation, true ratio outlines and separate width and height fields. |
+
+CapCut documents selecting the source clip before extracting audio, positioning a freeze at the playhead, and dragging or pinching overlays in the preview. iMovie records voiceover from the playhead and requests microphone access when the user chooses recording. MotionPulp keeps those interactions within its approved layout. [CapCut audio extraction](https://www.capcut.com/resource/how-to-remove-or-mute-audio-from-a-video), [CapCut freeze frame](https://www.capcut.com/resource/how-to-freeze-frame-a-video-in-capcut), [CapCut overlays](https://www.capcut.com/resource/how-to-add-capcut-overlays), [iMovie voiceover](https://support.apple.com/guide/imovie-iphone/kna9d75972dd/ios).
+
+Expo Video's iOS rate setter writes `AVPlayer.rate`. The editor writes it only during explicit playback, and the native clock no longer drives repeated seeks. Expo Audio exposes a native `setPlaybackRate` method while the underlying `playbackRate` property is read-only. [Expo Video](https://docs.expo.dev/versions/latest/sdk/video/), [Expo Audio](https://docs.expo.dev/versions/latest/sdk/audio/).
+
+Adjust, Reverse and Mask still need matched native preview and export implementations. Their unapplied controls are absent from this checkpoint. Blur and a full Android custom color panel need approved interaction references. The kit shows the older media picker for project creation. A name-only creation reference is needed before replacing that screen. Existing model detail states 38–45 and secondary Settings pages still require a separate reference comparison. The iOS custom color control is the OS color picker, and the Android compact palette uses the fixed app scheme.

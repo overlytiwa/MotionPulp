@@ -83,7 +83,11 @@ export function applyTool(p: Project, c: ToolCommand): Project {
     }
     case 'extractAudio': {
       if (!t!.mediaId || !['video', 'overlay'].includes(t!.kind) || p.media.find(m => m.id === t!.mediaId)?.type !== 'video') throw new CommandError('Select a video with audio.');
-      const extracted: Item = { id: id(), kind: 'audio', mediaId: t!.mediaId, start: t!.start, sourceStart: t!.sourceStart, duration: t!.duration, speed: t!.speed, volume: t!.volume };
+      const audio = p.media.find(m => m.id === c.mediaId && m.type === 'audio');
+      if (!audio) throw new CommandError('An extracted audio file is required.');
+      const duration = Math.min(t!.duration, (audio.duration - t!.sourceStart) / (t!.speed ?? 1));
+      if (duration < .1) throw new CommandError('The selected part of the clip contains no audio.');
+      const extracted: Item = { id: id(), kind: 'audio', mediaId: audio.id, start: t!.start, sourceStart: t!.sourceStart, duration, speed: t!.speed, volume: t!.volume };
       return reconcile({ ...p, items: [...p.items.map(i => i.id === t!.id ? { ...i, volume: 0 } : i), extracted] });
     }
     case 'freeze': return edit(p, t!.id, i => ({ ...i, freeze: !i.freeze }));
@@ -110,7 +114,7 @@ export function applyTool(p: Project, c: ToolCommand): Project {
     }
     case 'textStyle': {
       if (t!.kind !== 'text') throw new CommandError('Select a text layer.');
-      if (c.textStyle?.color && !/^#[0-9a-fA-F]{6}$/.test(c.textStyle.color)) throw new CommandError('Use a six-digit text color.');
+      if (c.textStyle?.color && !/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(c.textStyle.color)) throw new CommandError('Choose a valid text color.');
       return edit(p, t!.id, i => ({ ...i, text: c.text === undefined ? i.text : c.text.slice(0, 500), textStyle: { ...i.textStyle, ...c.textStyle } }));
     }
     case 'keyframe': {

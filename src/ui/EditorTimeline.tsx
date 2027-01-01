@@ -6,6 +6,7 @@ import { Item, Project, Track, end } from '@/core/model';
 import { TimelineClip } from './TimelineClip';
 import { usePalette } from './primitives';
 import { TimelineWaveform } from './TimelineWaveform';
+import { useTheme } from '@/state/theme';
 
 export function formatTime(time: number) {
   const hundredths = Math.max(0, Math.round(time * 100));
@@ -15,12 +16,14 @@ export function formatTime(time: number) {
 
 type Props = {
   project: Project; selected?: string; time: number; playing: boolean; scale: number; setScale: (scale: number) => void;
-  onSeek: (time: number) => void; onSelect: (id: string) => void; onMove: (id: string, delta: number) => void;
-  onTrim: (id: string, edge: 'start' | 'end', delta: number) => void; onLibrary: () => void; onTracks: (track?: Track) => void;
+  onSeek: (time: number) => void; onScrub: () => void; onSelect: (id: string) => void; onDeselect: () => void;
+  onMove: (id: string, delta: number) => void;
+  onTrim: (id: string, edge: 'start' | 'end', delta: number) => void; onTracks: (track?: Track) => void;
 };
 const trackIcons = { text: 'title', overlay: 'layers', audio: 'audiotrack', video: 'movie', image: 'image' } as const;
-export function EditorTimeline({ project, selected, time, playing, scale, setScale, onSeek, onSelect, onMove, onTrim, onLibrary, onTracks }: Props) {
+export function EditorTimeline({ project, selected, time, playing, scale, setScale, onSeek, onScrub, onSelect, onDeselect, onMove, onTrim, onTracks }: Props) {
   const c = usePalette(), android = Platform.OS === 'android';
+  const { dark } = useTheme();
   const { width } = useWindowDimensions();
   const gutter = android ? 48 : 44, ruler = 48;
   const anchor = Math.max(24, width / 2 - gutter);
@@ -28,12 +31,16 @@ export function EditorTimeline({ project, selected, time, playing, scale, setSca
   const railWidth = Math.max(width - gutter, width - gutter + total * scale);
   const [offset, setOffset] = useState(0), [vertical, setVertical] = useState(0);
   const horizontal = useRef<ElementRef<typeof ScrollView>>(null);
+  const scrolling = useRef(false);
+  const latestOffset = useRef(0);
   const pinchStart = useRef(scale);
   const previousScale = useRef(scale);
   const pinch = Gesture.Pinch().runOnJS(true).onBegin(() => { pinchStart.current = scale; })
     .onUpdate(event => setScale(Math.min(145, Math.max(12, pinchStart.current * event.scale))));
   useEffect(() => {
-    if (playing || previousScale.current !== scale) horizontal.current?.scrollTo({ x: time * scale, animated: false });
+    if (playing || previousScale.current !== scale || !scrolling.current && Math.abs(latestOffset.current - time * scale) > 1) {
+      horizontal.current?.scrollTo({ x: time * scale, animated: false });
+    }
     previousScale.current = scale;
   }, [time, scale, playing]);
   // Move the hardware scroll position when an edit shortens the whole timeline.
@@ -68,10 +75,15 @@ export function EditorTimeline({ project, selected, time, playing, scale, setSca
   return <View style={{ flex: 1, borderTopWidth: 1, borderColor: c.line, overflow: 'hidden', backgroundColor: c.bg }}>
     <GestureDetector gesture={pinch}>
       <ScrollView ref={horizontal} horizontal showsHorizontalScrollIndicator={false} bounces={false} scrollEventThrottle={16}
+        onScrollBeginDrag={() => { scrolling.current = true; onScrub(); }}
+        onScrollEndDrag={event => { if (Math.abs(event.nativeEvent.velocity?.x ?? 0) < .01) scrolling.current = false; }}
+        onMomentumScrollBegin={() => { scrolling.current = true; }}
+        onMomentumScrollEnd={() => { scrolling.current = false; }}
         onScroll={event => {
           const x = event.nativeEvent.contentOffset.x;
+          latestOffset.current = x;
           setOffset(x);
-          if (!playing) onSeek(Math.min(total, Math.max(0, x / scale)));
+          if (scrolling.current) onSeek(Math.min(total, Math.max(0, x / scale)));
         }} style={{ marginStart: gutter }}>
         <View style={{ width: railWidth, height: '100%' }}>
           <View style={{ height: ruler }}>
@@ -82,24 +94,27 @@ export function EditorTimeline({ project, selected, time, playing, scale, setSca
                 {long && <Text style={{ position: 'absolute', width: 48, left: -24, bottom: 25, textAlign: 'center', color: c.muted, fontSize: 11, fontWeight: '500' }}>{Math.floor(seconds / 60)}:{String(Math.floor(seconds % 60)).padStart(2, '0')}</Text>}
               </View>;
             })}
+            {project.beatMarkers?.filter(beat => beat >= Math.max(0, (offset - anchor - 10) / scale) && beat <= (offset + width - anchor + 10) / scale).map(beat =>
+              <View key={beat} accessibilityLabel={`Beat at ${formatTime(beat)}`} pointerEvents="none"
+                style={{ position: 'absolute', left: anchor + beat * scale - 3, bottom: 4, width: 6, height: 8, borderRadius: 2, backgroundColor: c.blue }} />)}
           </View>
-          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false} scrollEventThrottle={16} onScroll={event => setVertical(event.nativeEvent.contentOffset.y)} style={{ flex: 1 }}>
+          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={false} scrollEventThrottle={16} onScroll={event => setVertical(event.nativeEvent.contentOffset.y)} style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
             {rows.map(({ track, height, linked }) => <View key={track.id + linked} style={{ height, opacity: track.hidden ? .42 : 1 }}>
-              <View pointerEvents="none" style={{ position: 'absolute', inset: 2, borderRadius: 6, backgroundColor: c.track }} />
+              <Pressable accessible={false} onPress={onDeselect} style={{ position: 'absolute', inset: 0 }}>
+                <View pointerEvents="none" style={{ position: 'absolute', inset: 2, borderRadius: 6, backgroundColor: c.track }} />
+              </Pressable>
               {track.items.map(id => items.get(id)).map(item => {
                 if (!item) return null;
                 if (!linked) return clip(item, height);
                 const media = project.media.find(m => m.id === item.mediaId);
                 const left = anchor + item.start * scale, clipWidth = item.duration * scale;
                 if (!media || left + clipWidth < offset || left > offset + width) return null;
-                return <View key={item.id} style={{ position: 'absolute', top: 2, bottom: 2, left, width: clipWidth, borderRadius: 6, overflow: 'hidden', backgroundColor: c.bg === '#101418' || c.bg === '#050507' ? '#163C3C' : '#B9EEE9' }}>
+                return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel="Select linked clip" onPress={() => onSelect(item.id)} style={{ position: 'absolute', top: 2, bottom: 2, left, width: clipWidth, borderRadius: 6, overflow: 'hidden', backgroundColor: dark ? '#163C3C' : '#B9EEE9' }}>
                   <TimelineWaveform clip={item} media={media} scale={scale} startWithin={(offset - left) / scale} endWithin={(offset + width - left) / scale} linked />
-                </View>;
+                </Pressable>;
               })}
-              {track.id === 'empty-video' && <Pressable accessibilityRole="button" onPress={onLibrary} style={{ position: 'absolute', left: anchor + 10, top: 2, bottom: 2, width: 114, flexDirection: 'row', gap: 5, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderStyle: 'dashed', borderColor: c.muted, borderRadius: 8 }}>
-                <MaterialIcons name="add" size={18} color={c.blue} /><Text style={{ color: c.blue, fontWeight: '600', fontSize: 14 }}>Add media</Text>
-              </Pressable>}
             </View>)}
+            <Pressable accessible={false} onPress={onDeselect} style={{ flex: 1 }} />
           </ScrollView>
         </View>
       </ScrollView>

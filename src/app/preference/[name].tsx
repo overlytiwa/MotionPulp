@@ -1,25 +1,30 @@
-import React, { useState } from 'react';
+import React, { type ElementRef, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Action, Glyph, usePalette } from '@/ui/primitives';
+import { Action, GlassControl, Glyph, usePalette } from '@/ui/primitives';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme, getPreference, setPreference } from '@/state/theme';
 import { Paths } from 'expo-file-system';
 import { ModelsPanel } from '@/ui/ModelsPanel';
 export default function Preference() {
- const { name } = useLocalSearchParams<{ name: string }>(), router = useRouter(), c = usePalette(), { mode, setMode } = useTheme();
+ const { name } = useLocalSearchParams<{ name: string }>(), router = useRouter(), c = usePalette(), { mode, setMode, dark } = useTheme();
+ const insets = useSafeAreaInsets();
  const [quality, setQuality] = useState(getPreference('quality', '1080p · 30 fps'));
  const [detail, setDetail] = useState<string>();
+ const scroll = useRef<ElementRef<typeof ScrollView>>(null);
+ useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [detail, name]);
  const ios = Platform.OS === 'ios';
  const back = () => detail ? setDetail(undefined) : router.back();
- const line = (title: string, value = '') => <View style={{ paddingHorizontal: ios ? 15 : 2, minHeight: 54, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: ios ? c.bg : c.bg, borderRadius: ios ? 14 : 0 }}><Text style={{ color: c.text, fontSize: 16 }}>{title}</Text><Text style={{ color: c.muted }}>{value}</Text></View>;
+ const group = ios && dark ? c.surface : c.bg;
+ const line = (title: string, value = '') => <View style={{ paddingHorizontal: ios ? 15 : 2, minHeight: 54, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: group, borderRadius: ios ? 14 : 0 }}><Text style={{ color: c.text, fontSize: 16 }}>{title}</Text><Text style={{ color: c.muted }}>{value}</Text></View>;
  const explain = (value: string) => <Text style={{ color: c.muted, lineHeight: 21, marginVertical: 14 }}>{value}</Text>;
- return <View style={{ flex: 1, backgroundColor: ios ? c.surface : c.bg }}>
- <View style={{ minHeight: 64, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-  <Glyph icon={ios ? 'chevron-back' : 'arrow-back'} label="Back" onPress={back} />
-  <Text accessibilityRole="header" style={{ flex: 1, marginEnd: ios ? 56 : 0, textAlign: ios ? 'center' : 'left', color: c.text, fontSize: ios ? 18 : 22, fontWeight: ios ? '600' : '400' }}>{detail ? 'Model details' : name}</Text>
+ return <View style={{ flex: 1, backgroundColor: ios && !dark ? c.surface : c.bg }}>
+ <View style={{ minHeight: 64, paddingHorizontal: ios ? 20 : 7, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+  {ios ? <GlassControl style={{ borderRadius: 24 }}><Glyph icon="chevron-back" label="Back" onPress={back} /></GlassControl> : <Glyph icon="arrow-back" label="Back" onPress={back} />}
+  <Text accessibilityRole="header" style={{ flex: 1, marginEnd: ios ? 60 : 0, textAlign: ios ? 'center' : 'left', color: c.text, fontSize: ios ? 17 : 22, fontWeight: ios ? '600' : '400' }}>{detail === 'device' ? 'Device & storage' : detail ? 'Model details' : name}</Text>
  </View>
- <ScrollView key={name} style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 35 }}>
+ <ScrollView ref={scroll} style={{ flex: 1 }} contentInsetAdjustmentBehavior={ios ? 'automatic' : 'never'} contentContainerStyle={{ paddingHorizontal: ios ? 20 : 16, paddingBottom: ios ? Math.max(68, insets.bottom + 42) : 35 }}>
  {name === 'Appearance' && <>
    <View style={{ flexDirection: 'row', justifyContent: 'space-around', marginVertical: 25 }}>
     {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ gap: 8, alignItems: 'center' }}>
@@ -33,7 +38,7 @@ export default function Preference() {
       <Text style={{ color: mode === value ? c.blue : c.text, fontWeight: '600', textTransform: 'capitalize' }}>{value}</Text>
     </Pressable>)}
    </View>
-   {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ height: 56, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: ios ? c.bg : 'transparent' }}>
+   {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ height: 56, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: ios ? group : 'transparent' }}>
     <Text style={{ color: c.text, fontSize: 16, textTransform: 'capitalize' }}>{value}</Text>
     <MaterialIcons name={ios ? 'check' : mode === value ? 'radio-button-checked' : 'radio-button-unchecked'} size={22} color={mode === value ? c.blue : ios ? 'transparent' : c.muted} />
    </Pressable>)}

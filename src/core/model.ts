@@ -1,5 +1,5 @@
 export type Kind = 'video' | 'image' | 'audio' | 'text' | 'overlay';
-export type Media = { id: string; uri: string; type: 'video' | 'image' | 'audio'; name: string; duration: number; width?: number; height?: number; displaySizeVerified?: boolean };
+export type Media = { id: string; uri: string; type: 'video' | 'image' | 'audio'; name: string; duration: number; width?: number; height?: number; displaySizeVerified?: boolean; localDescription?: string };
 export type Point = { x: number; y: number };
 export type Crop = { x: number; y: number; width: number; height: number };
 export type Transform = { position?: Point; scale?: number; rotation?: number; mirrorX?: boolean; mirrorY?: boolean; crop?: Crop };
@@ -17,7 +17,8 @@ export const isSize = (value?: { width?: number; height?: number }): value is { 
 
 export function sourceCanvas(project: Project) {
   if (isSize(project.sourceAspect)) return project.sourceAspect;
-  const first = project.media.find(media => media.type === 'video' && isSize(media));
+  const firstClip = project.items.filter(item => item.kind === 'video').sort((a, b) => a.start - b.start)[0];
+  const first = project.media.find(media => media.id === firstClip?.mediaId);
   return isSize(first) ? { width: first.width, height: first.height } : undefined;
 }
 
@@ -26,8 +27,7 @@ export function effectiveCanvas(project: Project) {
 }
 
 export function addToLibrary(project: Project, media: Media[]) {
-  const next = { ...project, media: [...project.media, ...media] };
-  return { ...next, sourceAspect: sourceCanvas(next) };
+  return { ...project, media: [...project.media, ...media] };
 }
 
 export function visualLayers(project: Project) {
@@ -122,7 +122,7 @@ export function snappedMoveDelta(p: Project, itemId: string, delta: number, tole
   const item = p.items.find(i => i.id === itemId);
   if (!item || item.kind === 'video') return delta;
   const proposed = Math.max(0, item.start + delta);
-  const boundaries = [0, ...p.items.filter(i => i.id !== itemId).flatMap(i => [i.start, i.start + i.duration])];
+  const boundaries = [0, ...(p.beatMarkers ?? []), ...p.items.filter(i => i.id !== itemId).flatMap(i => [i.start, i.start + i.duration])];
   const nearest = boundaries.reduce((best, v) => Math.abs(v - proposed) < Math.abs(best - proposed) ? v : best, Infinity);
   return Math.abs(nearest - proposed) <= tolerance ? nearest - item.start : delta;
 }
@@ -134,5 +134,20 @@ export function insertVideo(p: Project, mediaId: string, at: number): Project {
   const index = ordered.findIndex(i => at < i.start + i.duration / 2);
   const before = ordered.slice(0, index < 0 ? ordered.length : index).reduce((n, i) => n + i.duration, 0);
   const clip: Item = { id: id(), kind: 'video', mediaId, start: before, duration: media.duration, sourceStart: 0 };
-  return reconcile({ ...p, sourceAspect: sourceCanvas(p), items: [...p.items.map(i => i.kind === 'video' && i.start >= before ? { ...i, start: i.start + clip.duration } : i), clip] });
+  const aspect = sourceCanvas(p) ?? (isSize(media) ? { width: media.width, height: media.height } : undefined);
+  return reconcile({ ...p, sourceAspect: aspect, items: [...p.items.map(i => i.kind === 'video' && i.start >= before ? { ...i, start: i.start + clip.duration } : i), clip] });
+}
+
+export function insertFreezeFrame(project: Project, clip: Item, at: number, media: Media) {
+  const offset = Math.max(0, Math.min(clip.duration, at - clip.start));
+  const head = offset < .1 ? 0 : clip.duration - offset < .1 ? clip.duration : offset;
+  const start = clip.start + head;
+  const frozen: Item = { ...clip, id: id(), mediaId: media.id, start, duration: media.duration, sourceStart: 0, speed: 1, volume: 0, keyframes: undefined };
+  const before = head > 0 ? [{ ...clip, duration: head, keyframes: clip.keyframes?.filter(frame => frame.time < start) }] : [];
+  const after = head < clip.duration ? [{ ...clip, id: id(), start: start + media.duration, duration: clip.duration - head,
+    sourceStart: clip.sourceStart + head * (clip.speed ?? 1),
+    keyframes: clip.keyframes?.filter(frame => frame.time >= start).map(frame => ({ ...frame, time: frame.time + media.duration })) }] : [];
+  const rest = project.items.filter(item => item.id !== clip.id).map(item => clip.kind === 'video' && item.kind === 'video' && item.start > clip.start
+    ? { ...item, start: item.start + media.duration } : item);
+  return { project: reconcile({ ...project, media: [...project.media, media], items: [...rest, ...before, frozen, ...after] }), item: frozen };
 }
