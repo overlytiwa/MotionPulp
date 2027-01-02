@@ -2,10 +2,10 @@ import { useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import type { Point } from '@/core/model';
+import type { Mask, Point } from '@/core/model';
 
 export type CanvasPose = { position: Point; scale: number; rotation: number };
-export type CanvasElement = { id: string; pose: CanvasPose; width: number; height: number; opacity: number; mask?: 'circle' | 'rectangle' | 'ellipse' };
+export type CanvasElement = { id: string; pose: CanvasPose; width: number; height: number; opacity: number; mask?: Mask; mirrorX?: boolean; mirrorY?: boolean; warp?: number };
 const bounded = (value: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, value));
 
 export function hitCanvas(elements: readonly CanvasElement[], x: number, y: number, width: number, height: number) {
@@ -15,11 +15,25 @@ export function hitCanvas(elements: readonly CanvasElement[], x: number, y: numb
     const { position, scale, rotation } = layer.pose;
     const angle = -rotation * Math.PI / 180;
     const dx = x - width * position.x, dy = y - height * position.y;
-    const horizontal = (dx * Math.cos(angle) - dy * Math.sin(angle)) / (layer.width * scale / 2);
-    const vertical = (dx * Math.sin(angle) + dy * Math.cos(angle)) / (layer.height * scale / 2);
-    const contains = layer.mask === 'circle' || layer.mask === 'ellipse'
-      ? horizontal ** 2 + vertical ** 2 <= 1 : Math.abs(horizontal) <= 1 && Math.abs(vertical) <= 1;
-    if (contains) return layer.id;
+    const xInLayer = (dx * Math.cos(angle) - dy * Math.sin(angle)) * (layer.mirrorX ? -1 : 1);
+    const yInLayer = (dx * Math.sin(angle) + dy * Math.cos(angle)) * (layer.mirrorY ? -1 : 1);
+    if (Math.abs(xInLayer) > layer.width * scale / 2) continue;
+    const horizontal = (xInLayer - Math.tan((layer.warp ?? 0) * Math.PI / 180) * yInLayer) / (layer.width * scale / 2);
+    const vertical = yInLayer / (layer.height * scale / 2);
+    if (Math.abs(horizontal) > 1 || Math.abs(vertical) > 1) continue;
+    const mask = layer.mask;
+    if (!mask) return layer.id;
+    const radius = mask.size ?? 1;
+    const maskX = Math.abs(horizontal), maskY = -vertical;
+    if (mask.shape === 'circle') {
+      const edge = Math.min(layer.width, layer.height);
+      if (Math.hypot(maskX * layer.width / edge, maskY * layer.height / edge) <= radius) return layer.id;
+    } else if (mask.shape === 'ellipse' && Math.hypot(maskX, maskY) <= radius ||
+      mask.shape === 'rectangle' && Math.max(maskX, Math.abs(maskY)) <= radius ||
+      mask.shape === 'split' && -horizontal <= radius - 1 ||
+      mask.shape === 'diamond' && maskX + Math.abs(maskY) <= radius ||
+      mask.shape === 'triangle' && Math.max(-maskY - .72 * radius, maskX * 1.7 + maskY - radius) <= 0 ||
+      mask.shape === 'heart' && (Math.hypot(maskX / radius - .33, maskY / radius - .25) <= .46 || maskX / radius + Math.abs(maskY / radius + .30) <= .68 && maskY / radius <= .25)) return layer.id;
   }
 }
 

@@ -2,7 +2,6 @@ import ExpoModulesCore
 import AVFoundation
 import UIKit
 import ImageIO
-import CoreText
 
 struct ClipCrop: Record {
   @Field var x: Double = 0
@@ -12,16 +11,22 @@ struct ClipCrop: Record {
 }
 struct ExportClip: Record {
   @Field var uri: String = ""
+  @Field var startMs: Int? = nil
   @Field var sourceStartMs: Int = 0
   @Field var sourceDurationMs: Int = 0
   @Field var durationMs: Int = 0
   @Field var speed: Double = 1
   @Field var volume: Double = 1
   @Field var crop: ClipCrop? = nil
+  @Field var x: Double = 0.5
+  @Field var y: Double = 0.5
+  @Field var scale: Double = 1
   @Field var opacity: Double = 1
+  @Field var opacityPoints: [OpacityPoint] = []
   @Field var rotation: Double = 0
   @Field var mirrorX: Bool = false
   @Field var mirrorY: Bool = false
+  @Field var visual: VisualSettings? = nil
 }
 struct ExportLayer: Record {
   @Field var kind: String = ""
@@ -33,6 +38,7 @@ struct ExportLayer: Record {
   @Field var speed: Double = 1
   @Field var volume: Double = 1
   @Field var opacity: Double = 1
+  @Field var opacityPoints: [OpacityPoint] = []
   @Field var x: Double = 0.5
   @Field var y: Double = 0.5
   @Field var scale: Double = 1
@@ -40,12 +46,9 @@ struct ExportLayer: Record {
   @Field var mirrorX: Bool = false
   @Field var mirrorY: Bool = false
   @Field var z: Int = 0
-  @Field var text: String = ""
-  @Field var fontUri: String = ""
-  @Field var fontSize: Double = 27
-  @Field var color: String = "#FFFFFF"
-  @Field var strokeColor: String = "#000000"
-  @Field var strokeWidth: Double = 0
+  @Field var artwork: TextArtwork? = nil
+  @Field var crop: ClipCrop? = nil
+  @Field var visual: VisualSettings? = nil
 }
 struct ExportComposition: Record {
   @Field var clips: [ExportClip] = []
@@ -53,8 +56,10 @@ struct ExportComposition: Record {
   @Field var durationMs: Int = 0
   @Field var width: Int = 0
   @Field var height: Int = 0
+  @Field var frameRate: Int = 30
   @Field var backgroundColor: String = "#000000"
   @Field var backgroundImageUri: String? = nil
+  @Field var backgroundBlur: Double? = nil
 }
 
 public class MotionPulpExportModule: Module {
@@ -170,31 +175,14 @@ public class MotionPulpExportModule: Module {
     return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: alpha)
   }
 
-  private func textImage(_ layer: ExportLayer, width: CGFloat) -> CGImage? {
-    let size = CGSize(width: min(2048, max(512, width)), height: 512)
-    let fontSize = CGFloat(layer.fontSize) * size.width / 390
-    var font = UIFont.systemFont(ofSize: fontSize, weight: .bold)
-    if let url = URL(string: layer.fontUri), url.isFileURL,
-       let provider = CGDataProvider(url: url as CFURL), let cg = CGFont(provider) {
-      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-      if let name = cg.postScriptName as String?, let loaded = UIFont(name: name, size: fontSize) { font = loaded }
-    }
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.alignment = .center
-    let attributes: [NSAttributedString.Key: Any] = [
-      .font: font, .foregroundColor: color(layer.color), .paragraphStyle: paragraph,
-      .strokeColor: color(layer.strokeColor), .strokeWidth: layer.strokeWidth > 0 ? -layer.strokeWidth : 0,
-    ]
-    let renderer = UIGraphicsImageRenderer(size: size)
-    let image = renderer.image { _ in
-      (layer.text as NSString).draw(in: CGRect(x: 24, y: 24, width: size.width - 48, height: size.height - 48), withAttributes: attributes)
-    }
-    return image.cgImage
+  private func textImage(_ layer: ExportLayer, output: CGSize) -> CGImage? {
+    let size = CGSize(width: max(1, output.width * 0.55), height: max(1, output.height * 0.25))
+    return layer.artwork?.image(size: size, scale: output.width / 390)
   }
 
   private func visibleLayer(_ layer: ExportLayer, output: CGSize, duration: Double) -> CALayer? {
     let bitmap: CGImage?
-    if layer.kind == "text" { bitmap = textImage(layer, width: output.width) }
+    if layer.kind == "text" { bitmap = textImage(layer, output: output) }
     else if let url = URL(string: layer.uri), url.isFileURL,
             let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
       bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -229,6 +217,32 @@ public class MotionPulpExportModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("MotionPulpExport")
+    View(TextArtworkView.self) {
+      Events("onGlyphBounds")
+      Prop("artwork") { (view, value: TextArtwork) in view.artwork = value }
+      Prop("canvasScale") { (view, value: Double) in view.canvasScale = value }
+      OnViewDidUpdateProps { view in view.synchronize() }
+    }
+    View(EffectsPreviewView.self) {
+      Events("onVideoTime", "onVideoEnd", "onVideoError")
+      Prop("uri") { (view, value: String) in view.source = value }
+      Prop("still") { (view, value: Bool) in view.still = value }
+      Prop("time") { (view, value: Double) in view.seconds = value }
+      Prop("seekRevision") { (view, value: Int) in view.seekRevision = value }
+      Prop("playing") { (view, value: Bool) in view.playing = value }
+      Prop("speed") { (view, value: Double) in view.speed = value }
+      Prop("volume") { (view, value: Double) in view.volume = value }
+      Prop("visual") { (view, value: VisualSettings?) in view.visual = value }
+      OnViewDidUpdateProps { view in view.synchronize() }
+    }
+    AsyncFunction("reverseVideoAsync") { (source: String, start: Double, seconds: Double, destination: String, promise: Promise) in
+      guard let input = URL(string: source), input.isFileURL, let output = URL(string: destination), output.isFileURL,
+            !FileManager.default.fileExists(atPath: output.path) else { promise.reject("REVERSE", "Choose a local video and a new destination."); return }
+      _ = Task.detached(priority: .userInitiated) {
+        do { try await ReverseVideo.render(source: input, start: start, seconds: seconds, output: output); promise.resolve(nil) }
+        catch { try? FileManager.default.removeItem(at: output); promise.reject("REVERSE", error.localizedDescription) }
+      }
+    }
     AsyncFunction("audioPeaksAsync") { (uri: String, start: Double, duration: Double, buckets: Int, promise: Promise) in
       guard let url = URL(string: uri), url.isFileURL, start.isFinite, start >= 0,
             duration.isFinite, (0.02...12).contains(duration), (1...160).contains(buckets) else {
@@ -415,11 +429,16 @@ public class MotionPulpExportModule: Module {
     }
     AsyncFunction("exportCompositionAsync") { (plan: ExportComposition, promise: Promise) in
       _ = Task.detached(priority: .userInitiated) {
-        guard !plan.clips.isEmpty, plan.durationMs > 0, plan.width > 0, plan.height > 0 else {
+        guard !plan.clips.isEmpty || !plan.layers.isEmpty, plan.durationMs > 0, plan.width > 0, plan.height > 0, [30, 60].contains(plan.frameRate) else {
           promise.reject("PLAN", "Invalid layered export plan"); return
         }
         let outputSize = CGSize(width: plan.width, height: plan.height)
+        let renderRect = CGRect(origin: .zero, size: outputSize)
         let total = CMTime(value: CMTimeValue(plan.durationMs), timescale: 1000)
+        let needsCanvas = plan.clips.isEmpty || plan.clips.reduce(0, { $0 + $1.durationMs }) < plan.durationMs
+        let customEffects = needsCanvas || plan.backgroundBlur != nil
+          || plan.clips.contains { $0.visual != nil || !$0.opacityPoints.isEmpty || $0.scale != 1 || $0.x != 0.5 || $0.y != 0.5 }
+          || plan.layers.contains { $0.kind != "audio" }
         let composition = AVMutableComposition()
         guard let baseVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let baseAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -430,18 +449,29 @@ public class MotionPulpExportModule: Module {
         let baseInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: baseVideo)
         var overlayInstructions: [(Int, AVVideoCompositionLayerInstruction)] = []
         var backplate: AVVideoCompositionLayerInstruction?
+        var baseVisuals: [CompositionVisual] = []
+        var topVisuals: [(Int, CompositionVisual)] = []
         var temporaryBackdrop: URL?
         var handingOff = false
         defer { if let temporaryBackdrop, !handingOff { try? FileManager.default.removeItem(at: temporaryBackdrop) } }
         var cursor = CMTime.zero
         do {
-          if let uri = plan.backgroundImageUri {
-            let invalid = NSError(domain: "MotionPulp", code: 19, userInfo: [NSLocalizedDescriptionKey: "The canvas background image could not be read."])
-            let thumbnailOptions = [kCGImageSourceCreateThumbnailFromImageAlways as String: true, kCGImageSourceCreateThumbnailWithTransform as String: true,
-                                    kCGImageSourceThumbnailMaxPixelSize as String: max(plan.width, plan.height)] as CFDictionary
-            guard let url = URL(string: uri), url.isFileURL, let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions),
-                  let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw invalid }
+          if plan.backgroundImageUri != nil || needsCanvas {
+            let invalid = NSError(domain: "MotionPulp", code: 19, userInfo: [NSLocalizedDescriptionKey: "The canvas background could not be read."])
+            let image: CGImage?
+            if let uri = plan.backgroundImageUri {
+              let options = [kCGImageSourceCreateThumbnailFromImageAlways as String: true, kCGImageSourceCreateThumbnailWithTransform as String: true,
+                             kCGImageSourceThumbnailMaxPixelSize as String: max(plan.width, plan.height)] as CFDictionary
+              guard let url = URL(string: uri), url.isFileURL, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw invalid }
+              image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+            } else {
+              let rect = CGRect(x: 0, y: 0, width: 2, height: 2)
+              image = UIGraphicsImageRenderer(size: rect.size).image { renderer in
+                renderer.cgContext.setFillColor(self.color(plan.backgroundColor).cgColor)
+                renderer.cgContext.fill(rect)
+              }.cgImage
+            }
+            guard let image, let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw invalid }
             let encoded = FileManager.default.temporaryDirectory.appendingPathComponent("motionpulp-backdrop-\(UUID().uuidString).mp4")
             temporaryBackdrop = encoded
             try await self.writeStillClip(image: image, width: plan.width, height: plan.height, frames: 6, output: encoded)
@@ -451,8 +481,10 @@ public class MotionPulpExportModule: Module {
             try track.insertTimeRange(range, of: source, at: .zero)
             if range.duration != total { track.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: total) }
             backplate = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+            if customEffects { baseVisuals.append(CompositionVisual(track: track.trackID, start: 0, end: total.seconds, target: renderRect)) }
           }
           for clip in plan.clips {
+            if let start = clip.startMs { cursor = CMTime(value: CMTimeValue(start), timescale: 1000) }
             guard let url = URL(string: clip.uri), url.isFileURL else { throw NSError(domain: "MotionPulp", code: 1, userInfo: [NSLocalizedDescriptionKey: "A main clip is not local"]) }
             let asset = AVURLAsset(url: url)
             guard let sourceVideo = asset.tracks(withMediaType: .video).first else { throw NSError(domain: "MotionPulp", code: 2, userInfo: [NSLocalizedDescriptionKey: "A main clip has no video track"]) }
@@ -481,6 +513,20 @@ public class MotionPulpExportModule: Module {
               .concatenating(CGAffineTransform(translationX: outputSize.width / 2, y: outputSize.height / 2))
             baseInstruction.setTransform(transform, at: cursor)
             baseInstruction.setOpacity(Float(clip.opacity), at: cursor)
+            if customEffects {
+              if let blur = plan.backgroundBlur {
+                var backgroundVisual = VisualSettings()
+                backgroundVisual.blur = blur
+                baseVisuals.append(CompositionVisual(track: baseVideo.trackID, start: cursor.seconds, end: CMTimeAdd(cursor, outputLength).seconds,
+                  target: renderRect, sourceTransform: sourceVideo.preferredTransform, visual: backgroundVisual, cover: true))
+              }
+              let sized = CGSize(width: outputSize.width * clip.scale, height: outputSize.height * clip.scale)
+              let target = CGRect(x: outputSize.width * clip.x - sized.width / 2, y: outputSize.height * (1 - clip.y) - sized.height / 2,
+                                  width: sized.width, height: sized.height)
+              baseVisuals.append(CompositionVisual(track: baseVideo.trackID, start: cursor.seconds, end: CMTimeAdd(cursor, outputLength).seconds,
+                target: target, sourceTransform: sourceVideo.preferredTransform, crop: clip.crop, visual: clip.visual,
+                opacity: clip.opacity, rotation: clip.rotation, mirrorX: clip.mirrorX, mirrorY: clip.mirrorY, opacityPoints: clip.opacityPoints))
+            }
             if let sourceAudio = asset.tracks(withMediaType: .audio).first {
               try baseAudio.insertTimeRange(range, of: sourceAudio, at: cursor)
               baseAudio.scaleTimeRange(CMTimeRange(start: cursor, duration: length), toDuration: outputLength)
@@ -492,6 +538,21 @@ public class MotionPulpExportModule: Module {
           for layer in plan.layers {
             guard layer.startMs >= 0, layer.durationMs > 0, layer.startMs + layer.durationMs <= plan.durationMs + 20 else {
               throw NSError(domain: "MotionPulp", code: 3, userInfo: [NSLocalizedDescriptionKey: "A layer extends outside the main video"])
+            }
+            let isText = layer.kind == "text"
+            let layerWidth = outputSize.width * (isText ? 0.55 : 0.18) * layer.scale
+            let layerHeight = outputSize.height * (isText ? 0.25 : 0.18) * layer.scale
+            let layerRect = CGRect(x: outputSize.width * layer.x - layerWidth / 2, y: outputSize.height * (1 - layer.y) - layerHeight / 2,
+                                   width: layerWidth, height: layerHeight)
+            let from = Double(layer.startMs) / 1000, until = Double(layer.startMs + layer.durationMs) / 1000
+            if customEffects && (isText || layer.kind == "image") {
+              let image: CIImage?
+              if isText { image = self.textImage(layer, output: outputSize).map { CIImage(cgImage: $0) } }
+              else if let url = URL(string: layer.uri), url.isFileURL { image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) }
+              else { image = nil }
+              guard let image else { throw NSError(domain: "MotionPulp", code: 7, userInfo: [NSLocalizedDescriptionKey: "Could not read the visual layer."]) }
+              topVisuals.append((layer.z, CompositionVisual(image: image, start: from, end: until, target: layerRect, crop: layer.crop, visual: layer.visual,
+                opacity: layer.opacity, rotation: layer.rotation, mirrorX: layer.mirrorX, mirrorY: layer.mirrorY, opacityPoints: layer.opacityPoints)))
             }
             guard layer.kind == "video" || layer.kind == "audio" else { continue }
             guard let url = URL(string: layer.uri), url.isFileURL else { throw NSError(domain: "MotionPulp", code: 4, userInfo: [NSLocalizedDescriptionKey: "A layer source is not local"]) }
@@ -522,6 +583,11 @@ public class MotionPulpExportModule: Module {
               instruction.setOpacity(Float(layer.opacity), at: start)
               instruction.setOpacity(0, at: CMTimeAdd(start, outputLength))
               overlayInstructions.append((layer.z, instruction))
+              if customEffects {
+                topVisuals.append((layer.z, CompositionVisual(track: track.trackID, start: from, end: until, target: layerRect,
+                  sourceTransform: source.preferredTransform, crop: layer.crop, visual: layer.visual, opacity: layer.opacity, rotation: layer.rotation,
+                  mirrorX: layer.mirrorX, mirrorY: layer.mirrorY, opacityPoints: layer.opacityPoints)))
+              }
             }
             if let sourceAudio = asset.tracks(withMediaType: .audio).first,
                let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
@@ -538,10 +604,16 @@ public class MotionPulpExportModule: Module {
           instruction.layerInstructions = overlayInstructions.sorted { $0.0 > $1.0 }.map { $0.1 } + [baseInstruction] + [backplate].compactMap { $0 }
           let videoComposition = AVMutableVideoComposition()
           videoComposition.renderSize = outputSize
-          videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
-          videoComposition.instructions = [instruction]
+          videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(plan.frameRate))
+          if customEffects {
+            videoComposition.customVideoCompositorClass = EffectsCompositor.self
+            videoComposition.instructions = [EffectsInstruction(duration: total, visuals: baseVisuals + topVisuals.sorted { $0.0 < $1.0 }.map { $0.1 },
+                                                               background: CIColor(color: self.color(plan.backgroundColor)))]
+          } else {
+            videoComposition.instructions = [instruction]
+          }
           let imageLayers = plan.layers.filter { $0.kind == "text" || $0.kind == "image" }.sorted { $0.z < $1.z }
-          if !imageLayers.isEmpty {
+          if !customEffects && !imageLayers.isEmpty {
             let parent = CALayer(), videoLayer = CALayer()
             parent.frame = CGRect(origin: .zero, size: outputSize)
             videoLayer.frame = parent.frame

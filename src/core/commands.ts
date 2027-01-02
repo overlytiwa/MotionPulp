@@ -1,12 +1,13 @@
-import { id, moveItem, reconcile, split, trim } from './model.ts';
-import type { Adjustment, Crop, Item, Keyframe, Project, TextStyle } from './model.ts';
+import { adjustmentNames, id, moveItem, reconcile, split, trim } from './model.ts';
+import type { Adjustment, Crop, Item, Keyframe, Mask, Project, TextStyle } from './model.ts';
+import { applyVisualEffects, maskShapes } from './visualEffects.ts';
 
 export class CommandError extends Error {}
 export type ToolName = 'split' | 'trim' | 'delete' | 'duplicate' | 'move' | 'volume' | 'speed' | 'opacity' | 'mirror' | 'rotate' | 'crop' | 'replace' | 'toOverlay' | 'extractAudio' | 'freeze' | 'reverse' | 'reduceNoise' | 'mask' | 'adjust' | 'aspect' | 'background' | 'addText' | 'textStyle' | 'keyframe' | 'beatMarker' | 'layerOrder';
-export type ToolCommand = { tool: ToolName; targetId?: string; at?: number; delta?: number; edge?: 'start' | 'end'; value?: number; axis?: 'x' | 'y'; mediaId?: string; scope?: 'clip' | 'project'; parameter?: Adjustment; crop?: Crop; width?: number; height?: number; color?: string; text?: string; textStyle?: TextStyle; property?: Keyframe['property']; shape?: 'circle' | 'rectangle' | 'ellipse'; mode?: 'color' | 'image' | 'blur' };
+export type ToolCommand = { tool: ToolName; targetId?: string; at?: number; delta?: number; edge?: 'start' | 'end'; value?: number; axis?: 'x' | 'y'; mediaId?: string; scope?: 'clip' | 'project'; parameter?: Adjustment; crop?: Crop; width?: number; height?: number; color?: string; text?: string; textStyle?: TextStyle; property?: Keyframe['property']; shape?: Mask['shape'] | 'none'; mode?: 'color' | 'image' | 'blur' };
 
 const fields: Record<ToolName, readonly string[]> = {
-  split: ['targetId', 'at'], trim: ['targetId', 'edge', 'delta'], delete: ['targetId'], duplicate: ['targetId'], move: ['targetId', 'delta'], volume: ['targetId', 'value'], speed: ['targetId', 'value'], opacity: ['targetId', 'value'], mirror: ['targetId', 'axis'], rotate: ['targetId', 'value'], crop: ['targetId', 'crop'], replace: ['targetId', 'mediaId'], toOverlay: ['targetId'], extractAudio: ['targetId'], freeze: ['targetId'], reverse: ['targetId'], reduceNoise: ['targetId'], mask: ['targetId', 'shape', 'value'], adjust: ['targetId', 'scope', 'parameter', 'value'], aspect: ['width', 'height'], background: ['mode', 'color', 'mediaId', 'value'], addText: ['text', 'at'], textStyle: ['targetId', 'textStyle', 'text'], keyframe: ['targetId', 'at', 'property', 'value'], beatMarker: ['at'], layerOrder: ['targetId', 'value'],
+  split: ['targetId', 'at'], trim: ['targetId', 'edge', 'delta'], delete: ['targetId'], duplicate: ['targetId'], move: ['targetId', 'delta'], volume: ['targetId', 'value'], speed: ['targetId', 'value'], opacity: ['targetId', 'value'], mirror: ['targetId', 'axis'], rotate: ['targetId', 'value'], crop: ['targetId', 'crop'], replace: ['targetId', 'mediaId'], toOverlay: ['targetId'], extractAudio: ['targetId'], freeze: ['targetId', 'at'], reverse: ['targetId'], reduceNoise: ['targetId'], mask: ['targetId', 'shape', 'value'], adjust: ['targetId', 'scope', 'parameter', 'value'], aspect: ['width', 'height'], background: ['mode', 'color', 'mediaId', 'value'], addText: ['text', 'at'], textStyle: ['targetId', 'textStyle', 'text'], keyframe: ['targetId', 'at', 'property', 'value'], beatMarker: ['at'], layerOrder: ['targetId', 'value'],
 };
 const numeric = (v: unknown, min: number, max: number, label: string) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) throw new CommandError(`${label} must be between ${min} and ${max}.`); return v; };
 const target = (p: Project, c: ToolCommand): Item => { const item = p.items.find(i => i.id === c.targetId); if (!item) throw new CommandError('Select a timeline item first.'); return item; };
@@ -16,7 +17,6 @@ function ripple(project: Project, target: Item, durationChange: number) {
   return project.items.map(item => item.kind === 'video' && item.start > target.start
     ? { ...item, start: Math.max(0, item.start + durationChange) } : item);
 }
-const adjustmentNames: Adjustment[] = ['brightness', 'contrast', 'saturation', 'brilliance', 'sharpen', 'clarity', 'highlights', 'shadows', 'whites', 'blacks', 'temperature', 'hue', 'fade', 'vignette', 'grain'];
 
 export function parseSingleToolOutput(raw: string): ToolCommand {
   let input: unknown;
@@ -90,10 +90,14 @@ export function applyTool(p: Project, c: ToolCommand): Project {
       const extracted: Item = { id: id(), kind: 'audio', mediaId: audio.id, start: t!.start, sourceStart: t!.sourceStart, duration, speed: t!.speed, volume: t!.volume };
       return reconcile({ ...p, items: [...p.items.map(i => i.id === t!.id ? { ...i, volume: 0 } : i), extracted] });
     }
-    case 'freeze': return edit(p, t!.id, i => ({ ...i, freeze: !i.freeze }));
-    case 'reverse': return edit(p, t!.id, i => ({ ...i, reverse: !i.reverse }));
-    case 'reduceNoise': return edit(p, t!.id, i => ({ ...i, reduceNoise: !i.reduceNoise }));
-    case 'mask': if (!['circle', 'rectangle', 'ellipse'].includes(c.shape ?? '')) throw new CommandError('Choose a mask shape.'); return edit(p, t!.id, i => ({ ...i, mask: { shape: c.shape!, feather: numeric(c.value ?? 0, 0, 1, 'Feather') } }));
+    case 'freeze': throw new CommandError('Freeze must render a still frame before editing the timeline.');
+    case 'reverse': throw new CommandError('Reverse must render a reversed video before editing the timeline.');
+    case 'reduceNoise': throw new CommandError('Noise reduction must render cleaned audio before editing the timeline.');
+    case 'mask': {
+      if (c.shape === 'none') return applyVisualEffects(p, t!.id, { clearMask: true });
+      if (!c.shape || !maskShapes.includes(c.shape)) throw new CommandError('Choose a mask shape.');
+      return applyVisualEffects(p, t!.id, { mask: { shape: c.shape, size: t!.mask?.size ?? 1, feather: numeric(c.value ?? 0, 0, .65, 'Feather') } });
+    }
     case 'adjust': {
       if (!adjustmentNames.includes(c.parameter!)) throw new CommandError('Unknown adjustment.');
       const value = numeric(c.value, -1, 1, c.parameter!);
@@ -110,7 +114,8 @@ export function applyTool(p: Project, c: ToolCommand): Project {
     }
     case 'addText': {
       if (!c.text?.trim()) throw new CommandError('Enter text first.');
-      return reconcile({ ...p, items: [...p.items, { id: id(), kind: 'text', text: c.text.trim().slice(0, 500), start: numeric(c.at ?? 0, 0, 86400, 'Text time'), duration: 3, sourceStart: 0 }] });
+      const textStyle = c.textStyle?.fontSize === undefined ? undefined : { fontSize: numeric(c.textStyle.fontSize, 10, 86, 'Font size') };
+      return reconcile({ ...p, items: [...p.items, { id: id(), kind: 'text', text: c.text.trim().slice(0, 500), start: numeric(c.at ?? 0, 0, 86400, 'Text time'), duration: 3, sourceStart: 0, textStyle }] });
     }
     case 'textStyle': {
       if (t!.kind !== 'text') throw new CommandError('Select a text layer.');
@@ -120,7 +125,8 @@ export function applyTool(p: Project, c: ToolCommand): Project {
     case 'keyframe': {
       if (!['opacity', 'volume', 'scale', 'rotation', 'x', 'y'].includes(c.property ?? '')) throw new CommandError('Choose a keyframe property.');
       const at = numeric(c.at, t!.start, t!.start + t!.duration, 'Keyframe time');
-      const value = numeric(c.value, -360, 360, 'Keyframe value');
+      const range = c.property === 'rotation' ? [-360, 360] : c.property === 'scale' ? [.1, 4] : [0, 1];
+      const value = numeric(c.value, range[0], range[1], 'Keyframe value');
       return edit(p, t!.id, i => ({ ...i, keyframes: [...(i.keyframes ?? []).filter(k => !(k.property === c.property && Math.abs(k.time - at) < .01)), { time: at, property: c.property!, value }].sort((a, b) => a.time - b.time) }));
     }
     case 'beatMarker': return { ...p, beatMarkers: [...new Set([...(p.beatMarkers ?? []), numeric(c.at, 0, 86400, 'Beat time')])].sort((a, b) => a - b) };

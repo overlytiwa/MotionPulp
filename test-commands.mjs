@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { newProject, reconcile } from './src/core/model.ts';
 import { applyTool, parseSingleToolOutput, CommandError } from './src/core/commands.ts';
+import { assistantCandidates, assistantCommand } from './src/core/assistantCommand.ts';
 
 const initial = newProject('Single tool');
 initial.media = [{ id: 'm', uri: 'file:///a.mp4', type: 'video', name: 'a.mp4', duration: 8 }];
@@ -18,4 +19,21 @@ assert.equal(applyTool(p, { tool: 'keyframe', targetId: 'v', at: 1, property: 'o
 assert.equal(applyTool(p, { tool: 'addText', text: 'Hello', at: 1 }).items.filter(i => i.kind === 'text').length, 1);
 assert.throws(() => applyTool(p, { tool: 'crop', targetId: 'v', crop: { x: .5, y: .5, width: .8, height: .8 } }), CommandError);
 assert.throws(() => applyTool(p, { tool: 'replace', targetId: 'v', mediaId: 'missing' }), CommandError);
+const selectedClip = { scope: 'clip', selectedId: 'v', playhead: 1 };
+assert.deepEqual(assistantCandidates('Mute this clip'), ['volume']);
+assert.throws(() => assistantCandidates('Mute it and then split at the playhead'), /one editing action/);
+assert.throws(() => assistantCandidates('Add a title and reverse this video'), /one editing action/);
+const mute = assistantCommand('{ "tool":"volume","value":0}', p, selectedClip);
+assert.equal(applyTool(p, mute).items[0].volume, 0);
+assert.equal(p.items[0].volume, undefined);
+assert.throws(() => assistantCommand('{"tool":"volume","targetId":"other","value":0}', p, selectedClip), /outside the selected scope/);
+assert.throws(() => assistantCommand('{"tool":"volume","value":0}', p, { scope: 'range', from: .5, to: 2, playhead: 1 }), /contains the entire clip/);
+assert.equal(assistantCommand('{"tool":"split"}', p, { scope: 'range', from: .5, to: 2, playhead: 1 }).at, 1);
+assert.throws(() => assistantCommand('{"tool":"adjust","scope":"project","parameter":"brightness","value":0.2}', p, selectedClip), /Choose Project/);
+const brightness = assistantCommand('{"tool":"adjust","parameter":"brightness","value":0.25}', p, selectedClip);
+assert.equal(applyTool(p, brightness).items[0].adjustments.brightness, .25);
+assert.equal(applyTool(p, assistantCommand('{"tool":"mask","shape":"diamond","value":0.2}', p, selectedClip)).items[0].mask.shape, 'diamond');
+assert.throws(() => applyTool(p, { tool: 'freeze', targetId: 'v' }), /must render/);
+assert.throws(() => applyTool(p, { tool: 'reduceNoise', targetId: 'v' }), /must render/);
+assert.throws(() => applyTool(p, { tool: 'reverse', targetId: 'v' }), /must render/);
 console.log('Single-tool command checks passed');
