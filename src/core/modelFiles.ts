@@ -27,7 +27,7 @@ export async function verifyModel(m: LocalModel) {
   return { model: path(m, 0).uri, projector: path(m, 1).uri };
 }
 
-export async function downloadModel(m: LocalModel, onProgress: (value: ModelProgress) => void): Promise<'installed' | 'paused'> {
+export async function downloadModel(m: LocalModel, onProgress: (value: ModelProgress) => void, signal: AbortSignal): Promise<'installed' | 'paused'> {
   if (tasks.has(m.id)) throw new Error('This model is already downloading.');
   const network = await Network.getNetworkStateAsync();
   if (!network.isConnected || network.isInternetReachable === false) throw new Error('Connect to the internet to download this model.');
@@ -41,16 +41,18 @@ export async function downloadModel(m: LocalModel, onProgress: (value: ModelProg
   let paused: { index: number; state: DownloadPauseState } | null = null;
   try { if (saved) paused = JSON.parse(saved); } catch { setPreference(pauseKey(m), ''); }
   for (let i = 0; i < m.files.length; i++) {
+    if (signal.aborted) throw new Error('The download was cancelled.');
     const file = m.files[i], local = path(m, i);
     if (local.exists && local.size === file.bytes) {
       onProgress({ modelId: m.id, fileIndex: i, bytesWritten: file.bytes, totalBytes: file.bytes, state: 'verifying' });
       if ((await local.digest('SHA-256')).toLowerCase() === file.sha256) continue;
       local.delete();
     }
-    if (local.exists && paused?.index !== i) local.delete();
-    const task = paused?.index === i
-      ? DownloadTask.fromSavable(paused.state, { onProgress: data => onProgress({ modelId: m.id, fileIndex: i, ...data, state: 'downloading' }) })
-      : File.createDownloadTask(modelUrl(m, file), local, { onProgress: data => onProgress({ modelId: m.id, fileIndex: i, ...data, state: 'downloading' }) });
+    const url = modelUrl(m, file);
+    const resume = paused?.index === i && paused.state?.resumeData && paused.state.fileUri === local.uri && paused.state.url === url ? paused.state : undefined;
+    if (local.exists && !resume) local.delete();
+    const options = { signal, onProgress: (data: Pick<ModelProgress, 'bytesWritten' | 'totalBytes'>) => onProgress({ modelId: m.id, fileIndex: i, ...data, state: 'downloading' as const }) };
+    const task = resume ? DownloadTask.fromSavable(resume, options) : File.createDownloadTask(url, local, options);
     tasks.set(m.id, task);
     try {
       const completed = task.state === 'paused' ? await task.resumeAsync() : await task.downloadAsync();
@@ -64,6 +66,9 @@ export async function downloadModel(m: LocalModel, onProgress: (value: ModelProg
         completed.delete(); throw new Error(`${file.name} failed its SHA-256 check. Retry the download.`);
       }
       setPreference(pauseKey(m), ''); paused = null;
+    } catch (error) {
+      setPreference(pauseKey(m), '');
+      throw error;
     } finally { tasks.delete(m.id); task.release(); }
   }
   onProgress({ modelId: m.id, fileIndex: m.files.length - 1, bytesWritten: modelBytes(m), totalBytes: modelBytes(m), state: 'installed' });
@@ -71,7 +76,11 @@ export async function downloadModel(m: LocalModel, onProgress: (value: ModelProg
 }
 
 export async function pauseModelDownload(id: string) { const task = tasks.get(id); if (!task) throw new Error('No download is active.'); await task.pauseAsync(); }
-export function cancelModelDownload(id: string) { const task = tasks.get(id); if (!task) throw new Error('No download is active.'); task.cancel(); }
+export function discardModelDownload(m: LocalModel) {
+  if (tasks.has(m.id)) throw new Error('Wait for the download to stop.');
+  setPreference(pauseKey(m), '');
+  if (!installedModel(m) && folder(m).exists) folder(m).delete();
+}
 export function deleteModel(m: LocalModel) {
   if (tasks.has(m.id)) throw new Error('Cancel the download before deleting this model.');
   const dir = folder(m); if (dir.exists) dir.delete();

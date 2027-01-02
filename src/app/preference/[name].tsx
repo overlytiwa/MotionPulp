@@ -8,14 +8,13 @@ import { useTheme, getPreference, setPreference } from '@/state/theme';
 import { Paths } from 'expo-file-system';
 import { ModelsPanel } from '@/ui/ModelsPanel';
 export default function Preference() {
- const { name } = useLocalSearchParams<{ name: string }>(), router = useRouter(), c = usePalette(), { mode, setMode, dark } = useTheme();
+ const { name, model: detail } = useLocalSearchParams<{ name: string; model?: string }>(), router = useRouter(), c = usePalette(), { mode, setMode, dark } = useTheme();
  const insets = useSafeAreaInsets();
  const [quality, setQuality] = useState(getPreference('quality', '1080p · 30 fps'));
- const [detail, setDetail] = useState<string>();
  const scroll = useRef<ElementRef<typeof ScrollView>>(null);
  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [detail, name]);
  const ios = Platform.OS === 'ios';
- const back = () => detail ? setDetail(undefined) : router.back();
+ const back = () => router.back();
  const group = ios && dark ? c.surface : c.bg;
  const line = (title: string, value = '') => <View style={{ paddingHorizontal: ios ? 15 : 2, minHeight: 54, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: group, borderRadius: ios ? 14 : 0 }}><Text style={{ color: c.text, fontSize: 16 }}>{title}</Text><Text style={{ color: c.muted }}>{value}</Text></View>;
  const explain = (value: string) => <Text style={{ color: c.muted, lineHeight: 21, marginVertical: 14 }}>{value}</Text>;
@@ -45,7 +44,7 @@ export default function Preference() {
    {explain('System follows the appearance of your device.')}
    <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/settings/[name]', params: { name: 'Accessibility' } })} style={{ minHeight: 52, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: c.text, fontSize: 16 }}>Accessibility</Text><MaterialIcons name="chevron-right" color={c.muted} size={21} /></Pressable>
  </>}
- {name === 'On-device AI' && <ModelsPanel detail={detail} onSelectDetail={setDetail} />}
+ {name === 'On-device AI' && <ModelsPanel detail={detail} onSelectDetail={model => router.push({ pathname: '/settings/[name]', params: { name, model } })} />}
  {name === 'Auto-analyze clips' && <>{line('Local analysis', 'Unavailable')}{explain('Install a compatible local model to enable automatic clip analysis. No model is bundled with this build.')}</>}
  {name === 'Storage & cache' && <>{line('Available storage', `${(Paths.availableDiskSpace / 1e9).toFixed(1)} GB`)}{explain('Imported files are copied into app storage so projects can reopen offline.')}</>}
  {name === 'Export defaults' && <>{['720p · 30 fps', '1080p · 30 fps', '1080p · 60 fps', '4K · 30 fps'].map(v => <View key={v} style={{ marginBottom: 8 }}><Action label={`${v}${quality === v ? ' ✓' : ''}`} onPress={() => { setQuality(v); setPreference('quality', v); }} /></View>)}{explain('Exports currently use the project canvas. This preference is saved for when more encoding presets are available.')}</>}

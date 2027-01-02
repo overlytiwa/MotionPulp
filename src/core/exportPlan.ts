@@ -8,7 +8,7 @@ export type ExportLayer = {
   x: number; y: number; scale: number; rotation: number; mirrorX: boolean; mirrorY: boolean; z: number;
   text: string; fontUri: string; fontSize: number; color: string; strokeColor: string; strokeWidth: number;
 };
-export type ExportComposition = { clips: ExportClip[]; layers: ExportLayer[]; durationMs: number; width: number; height: number; backgroundColor?: string };
+export type ExportComposition = { clips: ExportClip[]; layers: ExportLayer[]; durationMs: number; width: number; height: number; backgroundColor?: string; backgroundImageUri?: string };
 export function makeExportPlan(project: Project, platform: 'ios' | 'android' = 'ios'): ExportClip[] {
   if (!project.items.length) throw new ExportPlanError('Add a video clip before exporting.');
   if (project.background && (project.background.type !== 'color' || !/^#[0-9a-fA-F]{6}$/.test(project.background.color ?? ''))) throw new ExportPlanError('Use a solid color background for this export.');
@@ -52,7 +52,9 @@ export function makeLayeredExportPlan(project: Project, platform: 'ios' | 'andro
   const visible = project.items.filter(i => !project.tracks.find(t => t.id === i.trackId)?.hidden);
   if (project.items.some(i => i.kind === 'video' && project.tracks.find(t => t.id === i.trackId)?.hidden)) throw new ExportPlanError('Show the main video track before exporting.');
   const main = visible.filter(i => i.kind === 'video');
-  const clips = makeExportPlan({ ...project, items: main }, platform);
+  const image = project.background?.type === 'image' ? project.media.find(media => media.id === project.background?.mediaId) : undefined;
+  if (project.background?.type === 'image' && (image?.type !== 'image' || !image.uri.startsWith('file://'))) throw new ExportPlanError('Choose a readable local image for the canvas background.');
+  const clips = makeExportPlan({ ...project, items: main, background: image ? undefined : project.background }, platform);
   const durationMs = Math.round(main.reduce((n, i) => Math.max(n, i.start + i.duration), 0) * 1000);
   if (!durationMs) throw new ExportPlanError('Add a main video clip before exporting layers.');
   const canvas = effectiveCanvas(project);
@@ -96,5 +98,5 @@ export function makeLayeredExportPlan(project: Project, platform: 'ios' | 'andro
       color, strokeColor, strokeWidth: inRange(i.textStyle?.strokeWidth ?? 0, 0, 30, 'Text stroke'),
     };
   }).sort((a, b) => a.z - b.z);
-  return { clips, layers, durationMs, width, height, backgroundColor: project.background?.color ?? '#000000' };
+  return { clips, layers, durationMs, width, height, backgroundColor: project.background?.type === 'color' ? project.background.color : '#000000', ...(image && { backgroundImageUri: image.uri }) };
 }

@@ -33,6 +33,19 @@ const composition = makeLayeredExportPlan(layered);
 assert.equal(composition.durationMs, 5000);
 assert.deepEqual(composition.layers.map(l => l.kind), ['text', 'text', 'image', 'audio']);
 assert.equal(composition.layers[1].startMs, 1500);
+for (const platform of ['android', 'ios']) {
+  const backdrop = { type: 'image', mediaId: 'image' };
+  const withBackdrop = makeLayeredExportPlan({ ...layered, background: backdrop }, platform);
+  assert.equal(withBackdrop.backgroundImageUri, 'file:///app/image.png');
+  assert.deepEqual(withBackdrop.layers, composition.layers);
+  const singleClip = makeLayeredExportPlan({ ...layered, items: [layered.items[0]], background: backdrop, aspect: { width: 9, height: 16 } }, platform);
+  assert.equal(singleClip.backgroundImageUri, withBackdrop.backgroundImageUri);
+  assert.equal(singleClip.width / singleClip.height, 9 / 16);
+  assert.equal(singleClip.clips.length, 1);
+  for (const mediaId of ['m', 'missing']) {
+    assert.throws(() => makeLayeredExportPlan({ ...layered, background: { ...backdrop, mediaId } }, platform), /readable local image/);
+  }
+}
 assert.throws(() => makeLayeredExportPlan({ ...layered, items: [...layered.items, { id: 'late', kind: 'text', text: 'late', start: 4, duration: 2, sourceStart: 0 }] }), /beyond the main video/);
 assert.throws(() => makeLayeredExportPlan({ ...layered, items: layered.items.map(i => i.id === 'o1' ? { ...i, reverse: true } : i) }), /cannot be exported/);
 console.log('Export plan validation checks passed');

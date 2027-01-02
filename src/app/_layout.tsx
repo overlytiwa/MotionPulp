@@ -6,9 +6,11 @@ import { ProjectsProvider } from '@/state/projects';
 import { ThemeStore, useTheme, colors } from '@/state/theme';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { observeModelDownloadNetwork } from '@/core/modelDownloads';
 function Navigation() {
   const { dark } = useTheme();
   const c = colors(dark);
+  useEffect(observeModelDownloadNetwork, []);
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     let active = true;

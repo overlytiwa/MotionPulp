@@ -39,7 +39,7 @@ CapCut documents selecting the source clip before extracting audio, positioning 
 
 Expo Video's iOS rate setter writes `AVPlayer.rate`. The editor writes it only during explicit playback, and the native clock no longer drives repeated seeks. Expo Audio exposes a native `setPlaybackRate` method while the underlying `playbackRate` property is read-only. [Expo Video](https://docs.expo.dev/versions/latest/sdk/video/), [Expo Audio](https://docs.expo.dev/versions/latest/sdk/audio/).
 
-Adjust, Reverse and Mask still need matched native preview and export implementations. Their unapplied controls are absent from this checkpoint. Blur and a full Android custom color panel need approved interaction references. The kit shows the older media picker for project creation. A name-only creation reference is needed before replacing that screen. Existing model detail states 38–45 and secondary Settings pages still require a separate reference comparison. The iOS custom color control is the OS color picker, and the Android compact palette uses the fixed app scheme.
+Adjust, Reverse and Mask still need matched native preview and export implementations. Their unapplied controls are absent from this checkpoint. Blur and a full Android custom color panel need approved interaction references. The kit shows the older media picker for project creation. A name-only creation reference is needed before replacing that screen. Secondary Settings pages outside the model flow still require a separate reference comparison. The iOS custom color control is the OS color picker, and the Android compact palette uses the fixed app scheme.
 
 ## Timeline audio and library feedback
 
@@ -53,3 +53,15 @@ The picker selection state in `07-Picker.png` belongs to device import. The kit 
 iMovie exposes audio adjustments after selecting the timeline clip and requires a separate action to detach its source audio. CapCut also treats extraction as an explicit action. Inserting video targets the playhead and places overlays on a separate layer. [iMovie audio adjustments](https://support.apple.com/guide/imovie-iphone/knabf616edbf/ios), [iMovie edit audio clips](https://support.apple.com/guide/imovie-iphone/knaddae6c843/ios), [iMovie insert footage](https://support.apple.com/guide/imovie-iphone/knac787725/ios), [CapCut extract audio](https://www.capcut.com/resource/how-to-remove-or-mute-audio-from-a-video), [CapCut overlays](https://www.capcut.com/resource/how-to-add-capcut-overlays).
 
 Timeline feedback is triggered by a direct scrub crossing a major ruler mark or beat. Android sliders emit native feedback at coarse detents. SwiftUI sliders use system feedback on supported hardware. Playback, momentum scrolling and programmatic seeks do not use the timeline scrub feedback path. [Apple playing haptics](https://developer.apple.com/design/human-interface-guidelines/playing-haptics), [Expo Haptics](https://docs.expo.dev/versions/latest/sdk/haptics/).
+
+## Model detail and canvas export revision
+
+| App surface | Approved reference | Implementation |
+| --- | --- | --- |
+| Installed, available and large models | `38-ModelInstalled.png` through `40-ModelLarge.png` for each platform and appearance | `ModelsPanel` keeps the centered identity, iOS inset grouping, Android flat metadata rows and platform action treatment. Device & storage uses a native stack push. |
+| Download, pause, retry and waiting | `41-Download.png` through `44-Waiting.png` for each platform and appearance | `modelDownloads` keeps transfer state across navigation. Native transfer progress supplies the card. Wi-Fi-only requests wait and can resume while the app is active. Pause preserves Expo resume data, and cancel discards incomplete files. |
+| Delete model | `45-DeleteModel.png` for each platform and appearance | `ModelsPanel` uses the existing SwiftUI and Material bottom-sheet bridges. Installed model files can be deleted after confirmation. Projects stay in the project vault. |
+| Track order and visibility | `29-Tracks.png` for each platform and appearance | `TracksPanel` uses native sheet presentation with the approved visual layer and audio groups. The linked main track keeps its position. |
+| Canvas image | Existing Image action and `10-Library.png` | The existing image selection now passes its local URI into both native compositors. Media3 center-crops the still and AVFoundation places a short encoded still behind the clips for the length of the project. Both use the same canvas dimensions as the editor. |
+
+CapCut treats the canvas background as a fill behind resized footage and includes it in video export. iMovie demonstrates reviewing layered changes in the viewer before sharing. [CapCut canvas background](https://www.capcut.com/tools/change-video-background), [iMovie overlays](https://support.apple.com/guide/imovie-iphone/kna831efee4d/ios).

@@ -99,6 +99,7 @@ class ExportComposition : Record {
   @Field var width: Int = 0
   @Field var height: Int = 0
   @Field var backgroundColor: String = "#000000"
+  @Field var backgroundImageUri: String? = null
 }
 
 @OptIn(markerClass = [UnstableApi::class])
@@ -445,16 +446,24 @@ class MotionPulpExportModule : Module() {
             editedItem(mediaItem(clip.uri, clip.sourceStartMs, clip.sourceDurationMs), clip.speed, clip.volume, videoEffects = effects)
           }
           sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(mainItems))
-          if (!plan.backgroundColor.equals("#000000", ignoreCase = true) || plan.clips.any { it.opacity < 1.0 }) {
-            val backdrop = File(context.cacheDir, "motionpulp-background-${UUID.randomUUID()}.png")
-            temporary.add(backdrop)
-            val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-            try {
-              bitmap.eraseColor(Color.parseColor(plan.backgroundColor))
-              FileOutputStream(backdrop).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            } finally { bitmap.recycle() }
-            val media = MediaItem.Builder().setUri(Uri.fromFile(backdrop)).setImageDurationMs(plan.durationMs).build()
-            val image = editedItem(media, 1.0, 1.0, 30, listOf(Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_STRETCH_TO_FIT)))
+          val backgroundImage = plan.backgroundImageUri
+          if (backgroundImage != null || !plan.backgroundColor.equals("#000000", ignoreCase = true) || plan.clips.any { it.opacity < 1.0 }) {
+            val (uri, layout) = if (backgroundImage != null) {
+              val image = Uri.parse(backgroundImage)
+              require(image.scheme == "file" && image.path?.let { File(it).isFile } == true) { "The canvas background image is no longer available." }
+              image to Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            } else {
+              val backdrop = File(context.cacheDir, "motionpulp-background-${UUID.randomUUID()}.png")
+              temporary.add(backdrop)
+              val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+              try {
+                bitmap.eraseColor(Color.parseColor(plan.backgroundColor))
+                FileOutputStream(backdrop).use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+              } finally { bitmap.recycle() }
+              Uri.fromFile(backdrop) to Presentation.LAYOUT_STRETCH_TO_FIT
+            }
+            val media = MediaItem.Builder().setUri(uri).setImageDurationMs(plan.durationMs).build()
+            val image = editedItem(media, 1.0, 1.0, 30, listOf(Presentation.createForWidthAndHeight(plan.width, plan.height, layout)))
             sequences.add(EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(image).build())
           }
           for (layer in plan.layers.filter { it.kind == "audio" }) {

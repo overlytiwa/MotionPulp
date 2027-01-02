@@ -7,7 +7,7 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { chooseAudio, discardAudio, extractClipAudio, keepRecordedAudio, reduceClipNoise } from '@/core/audioImport';
-import { Project, Item, Track, Crop, addToLibrary, effectiveCanvas, end, id, insertVideo, keyframeValue, layerPosition, moveItem, reconcile, reorderTrack, snappedMoveDelta, trim, visualLayers } from '@/core/model';
+import { Project, Item, Crop, addToLibrary, effectiveCanvas, end, id, insertVideo, keyframeValue, layerPosition, moveItem, reconcile, reorderTrack, snappedMoveDelta, trim, visualLayers } from '@/core/model';
 import { exportProject } from '@/core/export';
 import { applyTool } from '@/core/commands';
 import { analyzeImportedMedia, runOneLocalEdit } from '@/core/localAI';
@@ -28,6 +28,7 @@ import { renderFreezeFrame } from '@/core/freezeFrame';
 import { AspectPanel } from '@/ui/AspectPanel';
 import { ColorControl } from '@/ui/ColorControl';
 import { editorHaptic } from '@/ui/editorHaptics';
+import { TracksPanel } from '@/ui/TracksPanel';
 
 const tools = ['Edit', 'Audio', 'Text', 'Overlay', 'Aspect Ratio', 'Background'] as const;
 const subtools: Record<string, string[]> = {
@@ -528,7 +529,7 @@ export default function Editor() {
         <Text style={{ color: c.onPrimary, fontSize: 16, fontWeight: '600' }}>{exporting ? 'Exporting' : 'Export'}</Text>
       </Pressable> : <Action label={exporting ? 'Exporting' : 'Export'} disabled={exporting} primary onPress={doExport} />}
     </View>
-    <View accessibilityElementsHidden={expanded} importantForAccessibility={expanded ? 'no-hide-descendants' : 'auto'} style={{ height: expanded ? 0 : previewHeight, overflow: 'hidden', backgroundColor: '#08080A', alignItems: 'center', justifyContent: 'center' }}>
+    <View accessibilityElementsHidden={expanded} importantForAccessibility={expanded ? 'no-hide-descendants' : 'auto'} style={{ height: expanded ? 0 : previewHeight, overflow: 'hidden', backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center' }}>
       {cropSource ? <View style={{ width: cropWidth, height: cropHeight }}>
         <MediaThumb media={cropSource} time={(item?.sourceStart ?? 0) + Math.max(0, Math.min(item?.duration ?? 0, time - (item?.start ?? 0))) * (item?.speed ?? 1)} style={{ position: 'absolute', inset: 0 }} />
         <CropHandles value={crop} onChange={setCrop} width={cropWidth} height={cropHeight} />
@@ -576,28 +577,9 @@ export default function Editor() {
         }
         update({ ...project, media: project.media.filter(media => media.id !== source.id) });
       }} />
-    <Modal visible={tracksOpen} onRequestClose={() => setTracksOpen(false)} transparent animationType="slide" statusBarTranslucent navigationBarTranslucent>
-      <View style={{ flex: 1, backgroundColor: '#0006', justifyContent: 'flex-end' }}>
-        <Pressable accessibilityLabel="Dismiss tracks" onPress={() => setTracksOpen(false)} style={{ flex: 1 }} />
-        <View style={{ maxHeight: '75%', borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: c.panel, paddingHorizontal: 22, paddingBottom: insets.bottom }}>
-          <View style={{ width: 36, height: 4, alignSelf: 'center', marginTop: 7, backgroundColor: c.muted, borderRadius: 2 }} />
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Text style={{ fontSize: 22, color: c.text, flex: 1 }}>Tracks</Text><Glyph icon="close" label="Close tracks" onPress={() => setTracksOpen(false)} />
-          </View>
-          <Text style={{ marginBottom: 12, color: c.muted }}>Higher layers appear in front. Tap a track icon to hide a layer or mute audio.</Text>
-          <ScrollView>
-            {project.tracks.map((track: Track, index) => <View key={track.id} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 56, borderBottomWidth: 1, borderColor: c.line }}>
-              <Glyph icon={track.hidden ? 'eye-off-outline' : 'eye-outline'} label={track.hidden ? 'Show track' : 'Hide track'} onPress={() => update({ ...project, tracks: project.tracks.map(t => t.id === track.id ? { ...t, hidden: !t.hidden } : t) })} />
-              <Text style={{ flex: 1, color: c.text, fontSize: 16, textTransform: 'capitalize' }}>{track.kind === 'video' ? 'Main video' : track.kind}</Text>
-              {track.kind !== 'video' && <>
-                <Glyph icon="arrow-up" label="Move track up" disabled={index === 0 || project.tracks[index - 1]?.kind === 'video'} onPress={() => update(reorderTrack(project, track.id, -1))} />
-                <Glyph icon="arrow-down" label="Move track down" disabled={index === project.tracks.length - 1 || project.tracks[index + 1]?.kind === 'video'} onPress={() => update(reorderTrack(project, track.id, 1))} />
-              </>}
-            </View>)}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+    <TracksPanel project={project} visible={tracksOpen} onClose={() => setTracksOpen(false)}
+      onToggle={trackId => update({ ...project, tracks: project.tracks.map(track => track.id === trackId ? { ...track, hidden: !track.hidden } : track) })}
+      onOrder={(trackId, direction) => update(reorderTrack(project, trackId, direction))} />
     {!!panel && <ControlPanel title={panel} onCancel={() => { Keyboard.dismiss(); setPanel(''); }}
       onReset={() => {
         if (panel === 'Crop') setCrop(FULL_CROP);

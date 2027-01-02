@@ -54,10 +54,11 @@ struct ExportComposition: Record {
   @Field var width: Int = 0
   @Field var height: Int = 0
   @Field var backgroundColor: String = "#000000"
+  @Field var backgroundImageUri: String? = nil
 }
 
 public class MotionPulpExportModule: Module {
-  private func writeFreezeClip(source: URL, time: Double, output: URL, promise: Promise) throws {
+  private func writeFreezeClip(source: URL, time: Double, output: URL) async throws {
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: 1920, height: 1920)
@@ -65,45 +66,59 @@ public class MotionPulpExportModule: Module {
     generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 120)
     let image = try generator.copyCGImage(at: CMTime(seconds: time, preferredTimescale: 60_000), actualTime: nil)
     let width = max(2, image.width / 2 * 2), height = max(2, image.height / 2 * 2)
+    try await writeStillClip(image: image, width: width, height: height, frames: 90, output: output)
+  }
+
+  private func writeStillClip(image: CGImage, width: Int, height: Int, frames: Int64, output: URL) async throws {
+    func failure(_ message: String) -> NSError { NSError(domain: "MotionPulp", code: 18, userInfo: [NSLocalizedDescriptionKey: message]) }
     let attributes: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
       kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
       kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true]
     var pixels: CVPixelBuffer?
     guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pixels) == kCVReturnSuccess,
-          let pixels else { promise.reject("FREEZE", "Could not allocate the still frame"); return }
+          let pixels else { throw failure("Could not allocate the still frame") }
     CVPixelBufferLockBaseAddress(pixels, [])
     let bitmap = CGContext(data: CVPixelBufferGetBaseAddress(pixels), width: width, height: height,
                            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels), space: CGColorSpaceCreateDeviceRGB(),
                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-    bitmap?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    let scale = max(CGFloat(width) / CGFloat(image.width), CGFloat(height) / CGFloat(image.height))
+    let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+    bitmap?.setFillColor(UIColor.black.cgColor)
+    bitmap?.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    bitmap?.draw(image, in: CGRect(x: (CGFloat(width) - size.width) / 2, y: (CGFloat(height) - size.height) / 2, width: size.width, height: size.height))
     CVPixelBufferUnlockBaseAddress(pixels, [])
-    guard bitmap != nil else { promise.reject("FREEZE", "Could not render the still frame"); return }
+    guard bitmap != nil else { throw failure("Could not render the still frame") }
     let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
     let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attributes)
-    guard writer.canAdd(input) else { promise.reject("FREEZE", "Could not configure the video encoder"); return }
+    guard writer.canAdd(input) else { throw failure("Could not configure the video encoder") }
     writer.add(input)
-    guard writer.startWriting() else { promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not start the video encoder"); return }
+    guard writer.startWriting() else { throw writer.error ?? failure("Could not start the video encoder") }
     writer.startSession(atSourceTime: .zero)
-    let queue = DispatchQueue(label: "app.motionpulp.freeze-writer")
-    var frame: Int64 = 0
-    input.requestMediaDataWhenReady(on: queue) {
-      while input.isReadyForMoreMediaData && frame < 90 {
-        guard adapter.append(pixels, withPresentationTime: CMTime(value: frame, timescale: 30)) else {
-          writer.cancelWriting()
-          try? FileManager.default.removeItem(at: output)
-          promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not encode the still frame")
-          return
+    let queue = DispatchQueue(label: "app.motionpulp.still-writer")
+    try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+      var frame: Int64 = 0
+      var finishing = false
+      input.requestMediaDataWhenReady(on: queue) {
+        guard !finishing else { return }
+        while input.isReadyForMoreMediaData && frame < frames {
+          guard adapter.append(pixels, withPresentationTime: CMTime(value: frame, timescale: 30)) else {
+            finishing = true
+            let error = writer.error ?? failure("Could not encode the still frame")
+            writer.cancelWriting()
+            completion.resume(throwing: error)
+            return
+          }
+          frame += 1
         }
-        frame += 1
-      }
-      if frame == 90 {
-        frame += 1
-        writer.endSession(atSourceTime: CMTime(value: 90, timescale: 30))
-        input.markAsFinished()
-        writer.finishWriting {
-          if writer.status == .completed { promise.resolve(nil) }
-          else { try? FileManager.default.removeItem(at: output); promise.reject("FREEZE", writer.error?.localizedDescription ?? "Could not save the freeze clip") }
+        if frame == frames {
+          finishing = true
+          writer.endSession(atSourceTime: CMTime(value: frames, timescale: 30))
+          input.markAsFinished()
+          writer.finishWriting {
+            if writer.status == .completed { completion.resume() }
+            else { completion.resume(throwing: writer.error ?? failure("Could not save the still clip")) }
+          }
         }
       }
     }
@@ -327,8 +342,8 @@ public class MotionPulpExportModule: Module {
             !FileManager.default.fileExists(atPath: output.path) else {
         promise.reject("FREEZE", "Choose a frame from a local video"); return
       }
-      DispatchQueue.global(qos: .userInitiated).async {
-        do { try self.writeFreezeClip(source: input, time: time, output: output, promise: promise) }
+      _ = Task.detached(priority: .userInitiated) {
+        do { try await self.writeFreezeClip(source: input, time: time, output: output); promise.resolve(nil) }
         catch { try? FileManager.default.removeItem(at: output); promise.reject("FREEZE", error.localizedDescription) }
       }
     }
@@ -399,7 +414,7 @@ public class MotionPulpExportModule: Module {
       }
     }
     AsyncFunction("exportCompositionAsync") { (plan: ExportComposition, promise: Promise) in
-      DispatchQueue.global(qos: .userInitiated).async {
+      _ = Task.detached(priority: .userInitiated) {
         guard !plan.clips.isEmpty, plan.durationMs > 0, plan.width > 0, plan.height > 0 else {
           promise.reject("PLAN", "Invalid layered export plan"); return
         }
@@ -414,8 +429,29 @@ public class MotionPulpExportModule: Module {
         let baseAudioParams = AVMutableAudioMixInputParameters(track: baseAudio)
         let baseInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: baseVideo)
         var overlayInstructions: [(Int, AVVideoCompositionLayerInstruction)] = []
+        var backplate: AVVideoCompositionLayerInstruction?
+        var temporaryBackdrop: URL?
+        var handingOff = false
+        defer { if let temporaryBackdrop, !handingOff { try? FileManager.default.removeItem(at: temporaryBackdrop) } }
         var cursor = CMTime.zero
         do {
+          if let uri = plan.backgroundImageUri {
+            let invalid = NSError(domain: "MotionPulp", code: 19, userInfo: [NSLocalizedDescriptionKey: "The canvas background image could not be read."])
+            let thumbnailOptions = [kCGImageSourceCreateThumbnailFromImageAlways as String: true, kCGImageSourceCreateThumbnailWithTransform as String: true,
+                                    kCGImageSourceThumbnailMaxPixelSize as String: max(plan.width, plan.height)] as CFDictionary
+            guard let url = URL(string: uri), url.isFileURL, let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, thumbnailOptions),
+                  let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw invalid }
+            let encoded = FileManager.default.temporaryDirectory.appendingPathComponent("motionpulp-backdrop-\(UUID().uuidString).mp4")
+            temporaryBackdrop = encoded
+            try await self.writeStillClip(image: image, width: plan.width, height: plan.height, frames: 6, output: encoded)
+            let asset = AVURLAsset(url: encoded)
+            guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw invalid }
+            let range = try await source.load(.timeRange)
+            try track.insertTimeRange(range, of: source, at: .zero)
+            if range.duration != total { track.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: total) }
+            backplate = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+          }
           for clip in plan.clips {
             guard let url = URL(string: clip.uri), url.isFileURL else { throw NSError(domain: "MotionPulp", code: 1, userInfo: [NSLocalizedDescriptionKey: "A main clip is not local"]) }
             let asset = AVURLAsset(url: url)
@@ -499,7 +535,7 @@ public class MotionPulpExportModule: Module {
           let instruction = AVMutableVideoCompositionInstruction()
           instruction.timeRange = CMTimeRange(start: .zero, duration: total)
           instruction.backgroundColor = self.color(plan.backgroundColor).cgColor
-          instruction.layerInstructions = overlayInstructions.sorted { $0.0 > $1.0 }.map { $0.1 } + [baseInstruction]
+          instruction.layerInstructions = overlayInstructions.sorted { $0.0 > $1.0 }.map { $0.1 } + [baseInstruction] + [backplate].compactMap { $0 }
           let videoComposition = AVMutableVideoComposition()
           videoComposition.renderSize = outputSize
           videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
@@ -527,9 +563,12 @@ public class MotionPulpExportModule: Module {
           session.videoComposition = videoComposition
           session.audioMix = mix
           session.audioTimePitchAlgorithm = .spectral
+          let backdropToRemove = temporaryBackdrop
+          handingOff = true
           session.exportAsynchronously {
+            if let backdropToRemove { try? FileManager.default.removeItem(at: backdropToRemove) }
             if session.status == .completed { promise.resolve(output.absoluteString) }
-            else { promise.reject("EXPORT", session.error?.localizedDescription ?? "Layered video export failed") }
+            else { try? FileManager.default.removeItem(at: output); promise.reject("EXPORT", session.error?.localizedDescription ?? "Layered video export failed") }
           }
         } catch { promise.reject("EXPORT", error.localizedDescription) }
       }
