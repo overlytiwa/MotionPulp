@@ -1,13 +1,15 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, Easing, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons, MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import * as Sharing from 'expo-sharing';
+import { requestPermissionsAsync } from 'expo-media-library';
+import { saveToLibraryAsync } from 'expo-media-library/legacy';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { chooseAudio, discardAudio, extractClipAudio, keepRecordedAudio, reduceClipNoise } from '@/core/audioImport';
-import { Project, Item, Crop, addToLibrary, effectiveCanvas, end, id, insertVideo, keyframeValue, layerPosition, moveItem, reconcile, reorderTrack, snappedMoveDelta, trim, visualLayers } from '@/core/model';
+import { Project, Item, Crop, type Mask, type Point, type TextStyle, addToLibrary, effectiveCanvas, end, id, insertVideo, keyframeValue, layerPosition, moveItem, reconcile, reorderTrack, snappedMoveDelta, trim, visualLayers } from '@/core/model';
 import { exportProject } from '@/core/export';
 import { applyTool } from '@/core/commands';
 import { analyzeImportedMedia, runOneLocalEdit } from '@/core/localAI';
@@ -29,26 +31,45 @@ import { AspectPanel } from '@/ui/AspectPanel';
 import { ColorControl } from '@/ui/ColorControl';
 import { editorHaptic } from '@/ui/editorHaptics';
 import { TracksPanel } from '@/ui/TracksPanel';
+import { AssistantPanel } from '@/ui/AssistantPanel';
+import { EditorNotice } from '@/ui/EditorNotice';
+import type { AssistantScope } from '@/core/assistantCommand';
+import { reverseClip } from '@/core/reverseClip';
+import { applyVisualEffects, effectSettings, type Grade } from '@/core/visualEffects';
+import { GradeControls, MaskControls, gradeTabs } from '@/ui/VisualEffectControls';
+import { textArtwork } from '@/core/textArtwork';
+import { TextArtworkView } from '@/ui/TextArtworkView';
+import { ExportPanel } from '@/ui/ExportPanel';
+import { canvasRatioLabel, exportQuality } from '@/core/exportQuality';
 
-const tools = ['Edit', 'Audio', 'Text', 'Overlay', 'Aspect Ratio', 'Background'] as const;
+const tools = ['Edit', 'Audio', 'Text', 'Overlay', 'Adjust', 'Aspect Ratio', 'Background'] as const;
+const maskTabs: Record<string, Mask['shape'] | undefined> = { None: undefined, Circle: 'circle', Ellipse: 'ellipse', Rectangle: 'rectangle', Split: 'split', Diamond: 'diamond', Triangle: 'triangle', Heart: 'heart' };
+const singlePanels = ['Blur', 'Advanced Warp', 'Scale', 'Position'];
 const subtools: Record<string, string[]> = {
-  Edit: ['Split', 'Volume', 'Delete', 'Speed', 'Beats', 'Crop', 'Duplicate', 'Replace', 'Overlay', 'Opacity', 'Mirror', 'Rotate', 'Extract Audio', 'Reduce Noise', 'Freeze'],
+  Edit: ['Split', 'Volume', 'Delete', 'Speed', 'Beats', 'Crop', 'Duplicate', 'Replace', 'Overlay', 'Adjust clip', 'Opacity', 'Transform', 'Extract Audio', 'Reduce Noise', 'Freeze', 'Reverse', 'Mask'],
   Audio: ['Extract', 'Sounds', 'Record', 'Volume', 'Beats'],
-  Text: ['Add Text', 'Edit Text', 'Font family', 'Text color', 'Font size'],
+  Text: ['Add Text', 'Edit Text', 'Font family', 'Text color', 'Stroke', 'Spacing', 'Shadow', 'Duplicate', 'Delete'],
   Overlay: ['Insert overlay', 'Layer order'],
-  Background: ['Color', 'Image'],
+  Background: ['Blur', 'Color', 'Image'],
+  Adjust: Object.keys(gradeTabs),
+  'Clip Adjust': Object.keys(gradeTabs),
+  Mask: Object.keys(maskTabs),
+  Transform: ['Mirror', 'Rotate', 'Advanced Warp', 'Scale', 'Position'],
 };
 const toolIcons: Record<string, keyof typeof Ionicons.glyphMap> = { Edit: 'cut-outline', Audio: 'musical-notes-outline', Text: 'text-outline', Overlay: 'layers-outline', Adjust: 'options-outline', 'Aspect Ratio': 'resize-outline', Background: 'image-outline', Split: 'cut-outline', Delete: 'trash-outline', Duplicate: 'copy-outline', Volume: 'volume-medium-outline', Speed: 'speedometer-outline', Beats: 'analytics-outline', Crop: 'crop-outline', Replace: 'swap-horizontal-outline', 'Adjust clip': 'options-outline', Opacity: 'contrast-outline', Mirror: 'swap-horizontal-outline', Rotate: 'refresh-outline', 'Extract Audio': 'musical-note-outline', 'Reduce Noise': 'pulse-outline', Freeze: 'snow-outline', Reverse: 'play-back-outline', Mask: 'ellipse-outline', 'Import audio': 'folder-open-outline', 'Extract from clip': 'musical-note-outline', Record: 'mic-outline', 'Insert audio': 'add-outline', 'Add Text': 'add-outline', 'Edit Text': 'create-outline', 'Font family': 'book-outline', 'Text color': 'color-palette-outline', 'Font size': 'resize-outline', 'Insert overlay': 'add-outline', 'Layer order': 'layers-outline' };
 function ToolChoice({ label, active, recording, width, onPress, onLongPress }: { label: string; active: boolean; recording: boolean; width: number; onPress: () => void; onLongPress?: () => void }) {
   const c = usePalette(), ios = Platform.OS === 'ios';
-  const shownLabel = label === 'Record' && recording ? 'Stop recording' : label;
-  const glyph = label === 'Record' && recording ? 'stop-circle-outline' : label === 'Sounds' ? 'musical-note-outline' : toolIcons[label];
+  const shownLabel = label === 'Record' && recording ? 'Stop recording' : label === 'Adjust clip' ? 'Adjust' : label === 'Font family' ? 'Font' : label === 'Text color' ? 'Color' : label;
+  const effectIcons: Record<string, keyof typeof Ionicons.glyphMap> = { Brightness: 'sunny-outline', Contrast: 'contrast-outline', Saturation: 'color-filter-outline', Brilliance: 'sparkles-outline', Sharpen: 'triangle-outline', Clarity: 'eye-outline', HSL: 'analytics-outline', 'Color Wheel': 'color-palette-outline', Highlights: 'sunny-outline', Shadows: 'moon-outline', Whites: 'ellipse-outline', Blacks: 'contrast-outline', Temperature: 'thermometer-outline', Hue: 'color-filter-outline', Fade: 'layers-outline', Vignette: 'square-outline', Grain: 'grid-outline', None: 'close-outline', Circle: 'ellipse-outline', Ellipse: 'radio-button-off-outline', Rectangle: 'square-outline', Diamond: 'diamond-outline', Triangle: 'triangle-outline', Heart: 'heart-outline' };
+  const extraGlyphs: Record<string, keyof typeof Ionicons.glyphMap> = { Stroke: 'pencil-outline', Spacing: 'resize-outline', Shadow: 'partly-sunny-outline',
+    Transform: 'scan-outline', 'Advanced Warp': 'shapes-outline', Scale: 'resize-outline', Position: 'move-outline' };
+  const glyph = label === 'Record' && recording ? 'stop-circle-outline' : label === 'Sounds' ? 'musical-note-outline' : label === 'Blur' ? 'water-outline' : effectIcons[label] ?? extraGlyphs[label] ?? toolIcons[label];
   if (!ios) {
     const material: Partial<Record<string, keyof typeof MaterialIcons.glyphMap>> = {
       Edit: 'content-cut', Split: 'content-cut', Text: 'title', Overlay: 'layers', Adjust: 'tune',
-      'Aspect Ratio': 'aspect-ratio', Background: 'color-lens', Delete: 'delete-outline',
+      'Aspect Ratio': 'aspect-ratio', Background: 'color-lens', Blur: 'blur-on', Delete: 'delete-outline',
       Volume: 'volume-up', Speed: 'speed', Crop: 'crop', Replace: 'swap-horiz', Duplicate: 'content-copy', Extract: 'library-music', Sounds: 'music-note',
-      'Add Text': 'add-box', 'Edit Text': 'edit', 'Font family': 'font-download', 'Text color': 'palette', 'Font size': 'format-size',
+      'Add Text': 'add-box', 'Edit Text': 'edit', 'Font family': 'font-download', 'Text color': 'palette', Stroke: 'border-color', Spacing: 'space-bar', Shadow: 'format-color-fill',
     };
     return <Pressable accessibilityRole="button" accessibilityLabel={shownLabel} accessibilityHint={onLongPress ? 'Long press to mark the playhead' : undefined} accessibilityState={{ selected: active }} onPress={onPress} onLongPress={onLongPress} style={{ width, minHeight: 67, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, gap: 4 }}>
       <View style={{ width: Math.min(64, width - 8), height: 32, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: active ? c.tonal : 'transparent' }}>
@@ -127,6 +148,15 @@ export default function Editor() {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const editing = useRef(true);
   const [panel, setPanel] = useState(''), [field, setField] = useState('');
+  const [grade, setGrade] = useState<Grade>({}), [mask, setMask] = useState<Mask>();
+  const [textDraft, setTextDraft] = useState<TextStyle>({});
+  const [positionDraft, setPositionDraft] = useState<Point>({ x: .5, y: .5 });
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 2000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [crop, setCrop] = useState<Crop>(FULL_CROP);
   const [fontOpen, setFontOpen] = useState(false);
   const [aspectOpen, setAspectOpen] = useState(false);
@@ -137,15 +167,26 @@ export default function Editor() {
   const extracting = useRef(false);
   const detectingBeats = useRef(false);
   const freezing = useRef(false);
+  const reversing = useRef(false);
   const analyzed = useRef(new Set<string>());
   const [aiOpen, setAiOpen] = useState(false), [aiPrompt, setAiPrompt] = useState(''), [aiBusy, setAiBusy] = useState(false);
-  const aiRunning = useRef(false);
+  const [aiScope, setAiScope] = useState<AssistantScope>('project'), [aiError, setAiError] = useState('');
+  const [aiRange, setAiRange] = useState<[string, string]>(['0', '0']);
+  const aiRunning = useRef<AbortController | null>(null);
   const [scale, setScale] = useState(42), [exporting, setExporting] = useState(false), [snap, setSnap] = useState(true);
+  const [exportMode, setExportMode] = useState<'export' | 'quality' | null>(null);
+  const [quality, setQuality] = useState(() => exportQuality(getPreference('quality')));
   const clock = useRef(time);
   clock.current = time;
   const [library, setLibrary] = useState<LibraryMode | null>(null);
   const [tracksOpen, setTracksOpen] = useState(false);
   const item = project?.items.find(i => i.id === selected);
+  const previewEffects = useMemo(() => new Map(project?.items.filter(layer => layer.kind !== 'text' && layer.kind !== 'audio').map(layer => [layer.id,
+    effectSettings(panel === 'Adjust' && menu === 'Adjust' ? grade : project.adjustments,
+      panel === 'Adjust' && menu === 'Clip Adjust' && layer.id === selected ? grade : layer.adjustments,
+      panel === 'Mask' && layer.id === selected ? mask : layer.mask,
+      panel === 'Advanced Warp' && layer.id === selected ? Number(field) || 0 : layer.transform?.warp),
+  ])), [project, panel, menu, grade, selected, mask, field]);
   useEffect(() => { for (const layer of project?.items ?? []) if (layer.textStyle?.fontFamily && layer.textStyle.fontUri) loadProjectFont(layer.textStyle.fontFamily, layer.textStyle.fontUri).catch(() => {}); }, [project?.id]);
   useEffect(() => {
     if (getPreference('autoAnalyzeClips', 'false') !== 'true') return;
@@ -176,6 +217,7 @@ export default function Editor() {
     return () => {
       editing.current = false;
       setPlaying(false);
+      aiRunning.current?.abort();
       if (recordingAt.current !== null) {
         recordingAt.current = null;
         void recorder.stop().catch(() => {}).finally(() => setAudioModeAsync({ allowsRecording: false }).catch(() => {}));
@@ -343,6 +385,22 @@ export default function Editor() {
       if (editing.current) Alert.alert('Could not freeze the frame', error instanceof Error ? error.message : String(error));
     } finally { freezing.current = false; }
   };
+  const reverse = async () => {
+    if (!project || reversing.current) return;
+    reversing.current = true;
+    setPlaying(false);
+    try {
+      const next = await reverseClip(project, selected, () => {
+        if (!editing.current || !latestProject.current) throw new Error('The project was closed.');
+        return latestProject.current;
+      });
+      update(next);
+      setSeekRevision(revision => revision + 1);
+      setNotice('Direction reversed');
+    } catch (error) {
+      if (editing.current) setNotice(error instanceof Error ? error.message : String(error));
+    } finally { reversing.current = false; }
+  };
   const insert = (mediaId: string, overlay = false) => { if (!project) return; const m = project.media.find(x => x.id === mediaId)!; if (overlay && m.type === 'audio') { Alert.alert('Choose visual media', 'An overlay must be a video or image.'); return; } if (m.type === 'video' && !overlay) { const next = insertVideo(project, mediaId, time); update(next); setSelected(next.items.at(-1)?.id); return; } const i: Item = { id: id(), kind: overlay ? 'overlay' : m.type, mediaId, start: time, duration: m.duration || 4, sourceStart: 0 }; update({ ...project, items: [...project.items, i] }); setSelected(i.id); };
   const run = (command: Parameters<typeof applyTool>[1]) => {
     if (!project) return false;
@@ -357,9 +415,47 @@ export default function Editor() {
   };
   const choose = (name: string) => {
     if (!project) return;
+    if (menu === 'Adjust' || menu === 'Clip Adjust') { setActiveTool(name); return; }
+    if (menu === 'Mask') {
+      const shape = maskTabs[name];
+      setMask(shape ? { shape, size: mask?.size ?? 1, feather: mask?.feather ?? 0 } : undefined);
+      setActiveTool(name);
+      return;
+    }
     setActiveTool(name); setPanel(''); setField('');
+    if (name === 'Transform') {
+      if (!item || item.kind === 'audio' || item.kind === 'text') { setNotice('Select a video or image layer.'); return; }
+      setMenu('Transform');
+      setActiveTool('Mirror');
+      return;
+    }
+    if (menu === 'Transform') {
+      if (!item) return;
+      setPlaying(false); setExpanded(false);
+      seek(Math.max(item.start, Math.min(time, item.start + item.duration - .001)));
+      if (name === 'Mirror') { if (run({ tool: 'mirror', targetId: item.id, axis: 'x' })) setNotice('Mirrored'); return; }
+      if (name === 'Rotate') { if (run({ tool: 'rotate', targetId: item.id, value: ((item.transform?.rotation ?? 0) + 90) % 360 })) setNotice('Rotated 90°'); return; }
+      if (name === 'Position') setPositionDraft(item.kind === 'video' ? item.transform?.position ?? { x: .5, y: .5 } : layerPosition(item, layers.indexOf(item)));
+      setField(String(name === 'Advanced Warp' ? item.transform?.warp ?? 0 : item.transform?.scale ?? 1));
+      setPanel(name);
+      return;
+    }
+    if (name === 'Adjust clip' || name === 'Mask') {
+      const source = project.media.find(media => media.id === item?.mediaId);
+      if (!item || !source || source.type === 'audio') return;
+      seek(Math.max(item.start, Math.min(time, item.start + item.duration - .001)));
+      setPlaying(false); setExpanded(false); setNotice('');
+      if (name === 'Mask') {
+        setMask(item.mask);
+        setActiveTool(Object.keys(maskTabs).find(key => maskTabs[key] === item.mask?.shape) ?? 'None');
+        setMenu('Mask'); setPanel('Mask');
+      } else {
+        setGrade(item.adjustments ?? {}); setMenu('Clip Adjust'); setActiveTool('Brightness'); setPanel('Adjust');
+      }
+      return;
+    }
     if (name === 'Sounds') { setPlaying(false); setLibrary('audio'); return; }
-    if (['Font family', 'Edit Text', 'Text color', 'Font size'].includes(name) && item?.kind !== 'text') {
+    if (['Font family', 'Edit Text', 'Text color', 'Stroke', 'Spacing', 'Shadow'].includes(name) && item?.kind !== 'text') {
       Alert.alert('Select text', 'Choose a text layer first.'); return;
     }
     if (name === 'Font family') { setPlaying(false); setFontOpen(true); return; }
@@ -368,9 +464,10 @@ export default function Editor() {
     if (name === 'Insert overlay' || name === 'Replace') { setPlaying(false); setLibrary(name === 'Insert overlay' ? 'overlay' : 'replace'); return; }
     if (name === 'Layer order') { setTracksOpen(true); return; }
     if (name === 'Crop') {
-      if (item?.kind !== 'video') { Alert.alert('Select a video clip', 'Choose a main video clip to crop.'); return; }
+      if (!item || !['video', 'image', 'overlay'].includes(item.kind)) { setNotice('Select a video or image layer to crop.'); return; }
       setPlaying(false);
       setExpanded(false);
+      seek(Math.max(item.start, Math.min(time, item.start + item.duration - .001)));
       setCrop(item.transform?.crop ?? FULL_CROP);
       setPanel('Crop');
       return;
@@ -380,58 +477,107 @@ export default function Editor() {
       if (name === 'Opacity' && item.kind === 'audio') { Alert.alert('Select a visual layer', 'Use Volume to change an audio layer.'); return; }
       if ((name === 'Volume' || name === 'Speed') && !['video', 'audio', 'overlay'].includes(item.kind)) { Alert.alert('Select a video or audio clip'); return; }
       setPanel(name);
-      setField(String(name === 'Speed' ? item.speed ?? 1 : name === 'Volume' ? item.volume ?? 1 : item.opacity ?? 1));
+      setField(String(name === 'Speed' ? item.speed ?? 1 : name === 'Volume' ? item.volume ?? 1 : keyframeValue(item, 'opacity', time, item.opacity ?? 1)));
       return;
     }
     if (name === 'Extract' || name === 'Extract Audio') return void extractAudio();
     if (name === 'Reduce Noise') return void extractAudio(true);
     if (name === 'Freeze') return void freezeFrame();
+    if (name === 'Reverse') return void reverse();
     if (name === 'Split') return run({ tool: 'split', targetId: selected, at: time });
     if (name === 'Delete') return run({ tool: 'delete', targetId: selected });
     if (name === 'Duplicate') return run({ tool: 'duplicate', targetId: selected });
     if (name === 'Overlay') return run({ tool: 'toOverlay', targetId: selected });
-    if (name === 'Mirror') return run({ tool: 'mirror', targetId: selected, axis: 'x' });
     if (name === 'Beats') return void findBeats();
-    if (name === 'Add Text' || name === 'Edit Text') setPlaying(false);
+    if (['Add Text', 'Edit Text', 'Stroke', 'Spacing', 'Shadow'].includes(name)) {
+      setPlaying(false);
+      setTextDraft(name === 'Add Text' ? {} : { ...item?.textStyle });
+      if (item?.kind === 'text' && name !== 'Add Text') seek(Math.min(item.start + item.duration - .001, Math.max(item.start, time)));
+    }
+    if (name === 'Blur') setPlaying(false);
     setPanel(name);
-    setField(name === 'Font size' ? String(item?.textStyle?.fontSize ?? 27)
-      : name === 'Rotate' ? String(item?.transform?.rotation ?? 0)
-      : name === 'Edit Text' ? item?.text ?? ''
+    setField(name === 'Edit Text' ? item?.text ?? ''
       : name === 'Add Text' ? ''
       : name === 'Text color' ? item?.textStyle?.color ?? '#FFFFFF'
       : name === 'Color' ? project.background?.color ?? '#000000'
+      : name === 'Blur' ? String(project.background?.type === 'blur' ? (project.background.blur ?? .375) * 40 : 15)
       : '0');
   };
   const applyPanel = () => {
     const value = Number(field), targetId = selected;
-    if (panel === 'Add Text') return run({ tool: 'addText', text: field, at: time });
-    if (panel === 'Edit Text') return run({ tool: 'textStyle', targetId, text: field });
+    if (panel === 'Adjust' || panel === 'Mask') {
+      try {
+        update(applyVisualEffects(project!, panel === 'Adjust' && menu === 'Adjust' ? undefined : targetId,
+          panel === 'Mask' ? { mask, clearMask: !mask } : { adjustments: grade }));
+        setMenu(panel === 'Mask' || menu === 'Clip Adjust' ? 'Edit' : '');
+        setActiveTool(panel === 'Mask' ? 'Mask' : menu === 'Clip Adjust' ? 'Adjust clip' : 'Adjust');
+        return true;
+      } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); return false; }
+    }
+    if (panel === 'Add Text') return run({ tool: 'addText', text: field, at: time, textStyle: { fontSize: textDraft.fontSize ?? 27 } });
+    if (panel === 'Edit Text') return run({ tool: 'textStyle', targetId, text: field, textStyle: { fontSize: textDraft.fontSize ?? 27 } });
     if (panel === 'Text color') return run({ tool: 'textStyle', targetId, textStyle: { color: field } });
-    if (panel === 'Font size') return run({ tool: 'textStyle', targetId, textStyle: { fontSize: value } });
-    if (panel === 'Volume' || panel === 'Speed' || panel === 'Opacity' || panel === 'Rotate' || panel === 'Layer order') return run({ tool: panel === 'Layer order' ? 'layerOrder' : panel.toLowerCase() as 'volume' | 'speed' | 'opacity' | 'rotate', targetId, value });
+    if (panel === 'Stroke') return run({ tool: 'textStyle', targetId, textStyle: { strokeWidth: textDraft.strokeWidth ?? 0, strokeColor: textDraft.strokeColor ?? '#000000' } });
+    if (panel === 'Spacing') return run({ tool: 'textStyle', targetId, textStyle: { letterSpacing: textDraft.letterSpacing ?? 0, lineHeightRatio: textDraft.lineHeightRatio ?? 1.1 } });
+    if (panel === 'Shadow') return run({ tool: 'textStyle', targetId, textStyle: { shadowRadius: textDraft.shadowRadius ?? 4 } });
+    if (item && (panel === 'Advanced Warp' || panel === 'Scale' || panel === 'Position')) {
+      const change = panel === 'Advanced Warp' ? { warp: value } : panel === 'Scale' ? { scale: value } : { position: positionDraft };
+      update({ ...project!, items: project!.items.map(layer => layer.id === item.id ? { ...layer, transform: { ...layer.transform, ...change } } : layer) });
+      return true;
+    }
+    if (panel === 'Opacity' && item?.keyframes?.some(point => point.property === 'opacity')) {
+      const at = Math.min(item.start + item.duration, Math.max(item.start, time));
+      return run({ tool: 'keyframe', targetId, property: 'opacity', at, value });
+    }
+    if (panel === 'Volume' || panel === 'Speed' || panel === 'Opacity' || panel === 'Layer order') return run({ tool: panel === 'Layer order' ? 'layerOrder' : panel.toLowerCase() as 'volume' | 'speed' | 'opacity', targetId, value });
     if (panel === 'Crop') return run({ tool: 'crop', targetId, crop });
     if (panel === 'Color') return run({ tool: 'background', mode: 'color', color: field.slice(0, 7) });
+    if (panel === 'Blur') return run({ tool: 'background', mode: 'blur', value: value / 40 });
+  };
+  const openExport = () => {
+    setPlaying(false);
+    setQuality(exportQuality(getPreference('quality')));
+    setExportMode('export');
   };
   const doExport = async () => {
     if (!project || exporting) return;
+    setExportMode(null);
     setPlaying(false); setExporting(true);
     try {
-      const output = await exportProject(project);
+      const output = await exportProject(project, quality);
+      let saved = false;
+      if (getPreference('saveExports', 'true') === 'true') {
+        try {
+          const systemRequiresPermission = !android || Number(Platform.Version) < 29;
+          const permission = systemRequiresPermission ? await requestPermissionsAsync(true) : undefined;
+          if (permission?.granted === false) setNotice(android ? 'Gallery access is off. You can still share the video.' : 'Photos access is off. You can still share the video.');
+          else { await saveToLibraryAsync(output); saved = true; }
+        } catch { setNotice('Could not save to your library. You can still share the exported video.'); }
+      }
       if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(output, { mimeType: 'video/mp4', dialogTitle: 'Share edited video' });
-      else Alert.alert('Export complete', output);
-    } catch (error) { Alert.alert('Export unavailable', error instanceof Error ? error.message : String(error)); }
+      else setNotice(saved ? 'Export saved' : 'Video exported');
+    } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
     finally { setExporting(false); }
   };
   const askLocalAI = async () => {
-    if (!project || aiRunning.current) return;
-    aiRunning.current = true;
+    if (!project || aiRunning.current || !aiPrompt.trim()) return;
+    const request = new AbortController();
+    aiRunning.current = request;
     setAiBusy(true);
+    setAiError('');
+    Keyboard.dismiss();
     try {
-      const result = await runOneLocalEdit(project, aiPrompt, selected);
-      update(result.project); setAiOpen(false); setAiPrompt('');
-      Alert.alert('Edit applied', `One ${result.command.tool} action was added to your undo history.`);
-    } catch (error) { Alert.alert('Local edit unavailable', error instanceof Error ? error.message : String(error)); }
-    finally { aiRunning.current = false; setAiBusy(false); }
+      const seconds = (value: string) => value.trim() ? Number(value.replace(',', '.')) : NaN;
+      const result = await runOneLocalEdit(project, aiPrompt, {
+        scope: aiScope, selectedId: selected, playhead: time, from: seconds(aiRange[0]), to: seconds(aiRange[1]),
+      }, request.signal, () => {
+        if (!editing.current || request.signal.aborted || !latestProject.current) throw new Error('The edit was cancelled.');
+        return latestProject.current;
+      });
+      if (request.signal.aborted || !editing.current) return;
+      update(result.project); setAiOpen(false); setAiPrompt(''); setNotice('Edit applied');
+    } catch (error) { if (!request.signal.aborted && editing.current) setAiError(error instanceof Error ? error.message : String(error)); }
+    finally { aiRunning.current = null; setAiBusy(false); }
   };
   if (!project) return <View style={{ flex: 1, backgroundColor: c.bg }}><Heading title="Project unavailable" back={() => router.back()} /></View>;
   const canvas = effectiveCanvas(project);
@@ -442,13 +588,14 @@ export default function Editor() {
   const cropRatio = (cropSource?.width ?? 16) / (cropSource?.height ?? 9);
   const cropWidth = Math.min(windowWidth, previewHeight * cropRatio);
   const cropHeight = cropWidth / cropRatio;
+  const blur = panel === 'Blur' ? Number(field) / 40 : project.background?.type === 'blur' && panel !== 'Color' ? project.background.blur ?? .375 : undefined;
   const displayPose = (clip: Item, position: { x: number; y: number }): CanvasPose => canvasDraft?.id === clip.id ? canvasDraft.pose : {
-    position: {
+    position: panel === 'Position' && clip.id === selected ? positionDraft : {
       x: keyframeValue(clip, 'x', time, position.x),
       y: keyframeValue(clip, 'y', time, position.y),
     },
-    rotation: panel === 'Rotate' && clip.id === selected ? Number(field) : keyframeValue(clip, 'rotation', time, clip.transform?.rotation ?? 0),
-    scale: keyframeValue(clip, 'scale', time, clip.transform?.scale ?? 1),
+    rotation: keyframeValue(clip, 'rotation', time, clip.transform?.rotation ?? 0),
+    scale: panel === 'Scale' && clip.id === selected ? Number(field) || 1 : keyframeValue(clip, 'scale', time, clip.transform?.scale ?? 1),
   };
   const opacityOf = (clip: Item) => Math.max(0, Math.min(1, panel === 'Opacity' && clip.id === selected
     ? Number(field) : keyframeValue(clip, 'opacity', time, clip.opacity ?? 1)));
@@ -457,15 +604,29 @@ export default function Editor() {
     return { opacity: opacityOf(clip), transform: [{ rotate: `${rotation}deg` as const }, { scaleX: scale * (clip.transform?.mirrorX ? -1 : 1) }, { scaleY: scale * (clip.transform?.mirrorY ? -1 : 1) }] };
   };
   const fit = (width: number, height: number, ratio: number) => ({ width: Math.min(width, height * ratio), height: Math.min(height, width / ratio) });
+  const sourceRatio = (source?: Project['media'][number], crop?: Crop) =>
+    (source?.width ?? 16) * (crop?.width ?? 1) / ((source?.height ?? 9) * (crop?.height ?? 1));
+  const mainPose = current ? displayPose(current, current.transform?.position ?? { x: .5, y: .5 }) : undefined;
+  const paintMain = (fullScreen: boolean) => {
+    if (!current || !mainPose) return {};
+    const appearance = paint(current), width = fullScreen ? windowWidth : previewWidth, height = fullScreen ? windowWidth * canvas.height / canvas.width : canvasHeight;
+    return { opacity: appearance.opacity, transform: [{ translateX: (mainPose.position.x - .5) * width }, { translateY: (mainPose.position.y - .5) * height }, ...appearance.transform] };
+  };
+  const visibleMask = (clip: Item) => panel === 'Mask' && clip.id === selected ? mask : clip.mask;
+  const fontScale = (fullScreen: boolean) => (fullScreen ? windowWidth : previewWidth) / 390;
+  const visual = (clip: Item) => previewEffects.get(clip.id);
+  const visualError = (message: string) => { setPlaying(false); setNotice(message); };
   const canvasElements: CanvasElement[] = activeLayers.map(clip => {
     const source = project.media.find(media => media.id === clip.mediaId);
     const size = clip.kind === 'text' ? textSizes[clip.id] ?? { width: previewWidth * .55, height: canvasHeight * .25 }
-      : fit(previewWidth * .18, canvasHeight * .18, (source?.width ?? 16) / (source?.height ?? 9));
-    return { id: clip.id, pose: displayPose(clip, layerPosition(clip, layers.indexOf(clip))), ...size, opacity: opacityOf(clip), mask: clip.mask?.shape };
+      : fit(previewWidth * .18, canvasHeight * .18, sourceRatio(source, clip.transform?.crop));
+    return { id: clip.id, pose: displayPose(clip, layerPosition(clip, layers.indexOf(clip))), ...size, opacity: opacityOf(clip), mask: visibleMask(clip),
+      mirrorX: clip.transform?.mirrorX, mirrorY: clip.transform?.mirrorY, warp: visual(clip)?.warp };
   });
+  if (current && media && mainPose) canvasElements.unshift({ id: current.id, pose: mainPose,
+    ...fit(previewWidth, canvasHeight, sourceRatio(media, current.transform?.crop)), opacity: opacityOf(current), mask: visibleMask(current),
+    mirrorX: current.transform?.mirrorX, mirrorY: current.transform?.mirrorY, warp: visual(current)?.warp });
   const focusedCanvasElement = linkedAudioSelected ? undefined : canvasElements.find(layer => layer.id === selected);
-  if (current && media) canvasElements.unshift({ id: current.id, pose: displayPose(current, { x: .5, y: .5 }),
-    ...fit(previewWidth, canvasHeight, (media.width ?? 16) * (current.transform?.crop?.width ?? 1) / ((media.height ?? 9) * (current.transform?.crop?.height ?? 1))), opacity: opacityOf(current) });
   const advanceVideo = (clip: Item, sourceTime?: number) => {
     const endTime = clip.start + clip.duration;
     const next = sourceTime === undefined ? endTime : Math.min(endTime, clip.start + Math.max(0, sourceTime - clip.sourceStart) / (clip.speed ?? 1));
@@ -473,31 +634,43 @@ export default function Editor() {
     else if (next >= clock.current - .025) setTime(next);
   };
   const renderPreview = (fullScreen = false) => <View style={{ flex: 1, backgroundColor: '#000000', justifyContent: 'center', alignItems: 'center' }}><View style={{ width: fullScreen ? '100%' : previewWidth, height: fullScreen ? undefined : canvasHeight, aspectRatio: canvas.width / canvas.height, overflow: 'hidden', backgroundColor: panel === 'Color' ? field : project.background?.type === 'color' ? project.background.color : '#000000', justifyContent: 'center' }}>
-    {panel !== 'Color' && project.background?.type === 'image' && <Image source={{ uri: project.media.find(m => m.id === project.background?.mediaId)?.uri }} resizeMode="cover" style={{ position: 'absolute', width: '100%', height: '100%' }} />}
-    {media && current && <View style={{ flex: 1, ...paint(current) }}>
-      {media.type === 'video' ? <ClipPreview key={current.id + ':' + media.id} uri={media.uri} time={(displayTime - current.start) * (current.speed ?? 1) + current.sourceStart}
+    {panel !== 'Color' && panel !== 'Blur' && project.background?.type === 'image' && <Image source={{ uri: project.media.find(m => m.id === project.background?.mediaId)?.uri }} resizeMode="cover" style={{ position: 'absolute', width: '100%', height: '100%' }} />}
+    {blur !== undefined && media && current && <ClipPreview key={'backdrop:' + current.id + ':' + media.id} uri={media.uri} still={media.type === 'image'}
+      visual={{ grade: [], blur }} cover sourceRatio={(media.width ?? 16) / (media.height ?? 9)} containerRatio={canvas.width / canvas.height}
+      time={(displayTime - current.start) * (current.speed ?? 1) + current.sourceStart} seekRevision={seekRevision}
+      speed={panel === 'Speed' && current.id === selected ? Number(field) || 1 : current.speed ?? 1} playing={playing && fullScreen === full}
+      volume={0} onVideoError={visualError} />}
+    {media && current && <View style={{ flex: 1, ...paintMain(fullScreen) }}>
+      <ClipPreview key={current.id + ':' + media.id} uri={media.uri} still={media.type === 'image'} visual={visual(current)} onVideoError={visualError} time={(displayTime - current.start) * (current.speed ?? 1) + current.sourceStart}
         seekRevision={seekRevision} speed={panel === 'Speed' && current.id === selected ? Number(field) || 1 : current.speed ?? 1}
         volume={panel === 'Volume' && current.id === selected ? Number(field) : current.volume ?? 1} crop={current.transform?.crop}
         sourceRatio={(media.width ?? 16) / (media.height ?? 9)} containerRatio={canvas.width / canvas.height}
-        playing={playing && (fullScreen === full)} onVideoTime={value => advanceVideo(current, value)} onVideoEnd={() => advanceVideo(current)} /> :
-        <Image source={{ uri: media.uri }} resizeMode="contain" style={{ flex: 1 }} />}
+        playing={playing && (fullScreen === full)} onVideoTime={value => advanceVideo(current, value)} onVideoEnd={() => advanceVideo(current)} />
     </View>}
     {activeLayers.map(layer => {
       const source = project.media.find(m => m.id === layer.mediaId);
       const isText = layer.kind === 'text';
       const { x, y } = displayPose(layer, layerPosition(layer, layers.indexOf(layer))).position;
       const frame = { position: 'absolute' as const, width: isText ? '55%' as const : '18%' as const, height: isText ? '25%' as const : '18%' as const, left: `${x * 100 - (isText ? 27.5 : 9)}%` as const, top: `${y * 100 - (isText ? 12.5 : 9)}%` as const, ...paint(layer) };
-      if (isText) return <View key={layer.id} pointerEvents="none" style={{ ...frame, alignItems: 'center', justifyContent: 'center' }}><Text
-        onLayout={event => {
+      if (isText) {
+        const style = layer.id !== selected ? layer.textStyle :
+          panel === 'Text color' ? { ...layer.textStyle, color: field } :
+          ['Edit Text', 'Stroke', 'Spacing', 'Shadow'].includes(panel) ? textDraft : layer.textStyle;
+        return <View key={layer.id} pointerEvents="none" style={frame}><TextArtworkView
+          canvasScale={fontScale(fullScreen)} artwork={textArtwork(panel === 'Edit Text' && layer.id === selected ? field : layer.text ?? '', style)}
+          onBounds={({ width, height }) => {
           if (fullScreen) return;
-          const { width, height } = event.nativeEvent.layout;
           setTextSizes(values => values[layer.id]?.width === width && values[layer.id]?.height === height ? values : { ...values, [layer.id]: { width, height } });
-        }} style={{ color: panel === 'Text color' && layer.id === selected ? field : layer.textStyle?.color ?? '#fff', fontFamily: layer.textStyle?.fontFamily, fontSize: panel === 'Font size' && layer.id === selected ? Number(field) : layer.textStyle?.fontSize ?? 27, fontWeight: layer.textStyle?.fontFamily ? undefined : '700', textAlign: 'center', letterSpacing: layer.textStyle?.letterSpacing, lineHeight: layer.textStyle?.lineHeight, textShadowColor: layer.textStyle?.shadowColor ?? '#000', textShadowRadius: layer.textStyle?.shadowRadius ?? 5 }}>{panel === 'Edit Text' && layer.id === selected ? field : layer.text}</Text></View>;
-      if (source?.type === 'image') return <Image key={layer.id} pointerEvents="none" source={{ uri: source.uri }} resizeMode="contain" style={frame} />;
-      if (source?.type === 'video') return <View key={layer.id} pointerEvents="none" style={frame}><ClipPreview uri={source.uri} time={(time - layer.start) * (layer.speed ?? 1) + layer.sourceStart} seekRevision={seekRevision} speed={layer.speed ?? 1} volume={panel === 'Volume' && layer.id === selected ? Number(field) : layer.volume ?? 1} playing={playing && (fullScreen === full)} /></View>;
+        }} /></View>;
+      }
+      if (source?.type === 'image' || source?.type === 'video') return <View key={layer.id} pointerEvents="none" style={frame}><ClipPreview uri={source.uri} still={source.type === 'image'} visual={visual(layer)} onVideoError={visualError} time={(time - layer.start) * (layer.speed ?? 1) + layer.sourceStart} seekRevision={seekRevision} speed={layer.speed ?? 1}
+        crop={layer.transform?.crop} sourceRatio={sourceRatio(source)} containerRatio={canvas.width / canvas.height}
+        volume={panel === 'Volume' && layer.id === selected ? Number(field) : layer.volume ?? 1} playing={playing && (fullScreen === full)} /></View>;
       return null;
     })}
-    {panel === 'Add Text' && field.trim() && <Text pointerEvents="none" style={{ position: 'absolute', top: '62%', left: '22.5%', width: '55%', color: '#FFFFFF', fontSize: 27, fontWeight: '700', textAlign: 'center', textShadowColor: '#000000', textShadowRadius: 5 }}>{field}</Text>}
+    {panel === 'Add Text' && field.trim() && <View pointerEvents="none" style={{ position: 'absolute', top: '56.5%', left: '22.5%', width: '55%', height: '25%' }}>
+      <TextArtworkView artwork={textArtwork(field, textDraft)} canvasScale={fontScale(fullScreen)} />
+    </View>}
     {!fullScreen && <CanvasControls width={previewWidth} height={canvasHeight} elements={canvasElements} selected={playing ? undefined : focusedCanvasElement}
       onSelect={key => {
         if (!key) { deselect(); return; }
@@ -524,10 +697,10 @@ export default function Editor() {
       <Glyph label="Undo" icon="arrow-undo-outline" disabled={!history.length} onPress={undo} />
       <Glyph label="Redo" icon="arrow-redo-outline" disabled={!future.length} onPress={redo} />
       <View style={{ flex: 1 }} />
-      {android ? <Pressable accessibilityRole="button" accessibilityLabel="Export" disabled={exporting} onPress={doExport} style={{ height: 48, borderRadius: 24, backgroundColor: c.blue, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+      {android ? <Pressable accessibilityRole="button" accessibilityLabel="Export" disabled={exporting} onPress={openExport} style={{ height: 48, borderRadius: 24, backgroundColor: c.blue, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {exporting ? <ActivityIndicator size="small" color={c.onPrimary} /> : <MaterialIcons name="share" size={19} color={c.onPrimary} />}
         <Text style={{ color: c.onPrimary, fontSize: 16, fontWeight: '600' }}>{exporting ? 'Exporting' : 'Export'}</Text>
-      </Pressable> : <Action label={exporting ? 'Exporting' : 'Export'} disabled={exporting} primary onPress={doExport} />}
+      </Pressable> : <Action label={exporting ? 'Exporting' : 'Export'} disabled={exporting} primary onPress={openExport} />}
     </View>
     <View accessibilityElementsHidden={expanded} importantForAccessibility={expanded ? 'no-hide-descendants' : 'auto'} style={{ height: expanded ? 0 : previewHeight, overflow: 'hidden', backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center' }}>
       {cropSource ? <View style={{ width: cropWidth, height: cropHeight }}>
@@ -541,10 +714,24 @@ export default function Editor() {
         {android ? <MaterialIcons name="video-library" size={23} color={c.text} /> : <Ionicons name="images-outline" size={23} color={c.text} />}
       </Pressable>
       <Glyph label={playing ? 'Pause' : 'Play'} icon={playing ? 'pause' : 'play'} active={playing} disabled={!project.items.length || recording} onPress={() => { if (time >= duration) seek(0); setPlaying(value => !value); }} />
-      <Pressable accessibilityRole="button" accessibilityLabel="Talk to AI" onPress={() => { setPlaying(false); setAiOpen(true); }} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Talk to AI" onPress={() => {
+        setPlaying(false);
+        setAiScope(item ? 'clip' : duration > 0 ? 'range' : 'project');
+        setAiRange([Math.max(0, time - 1).toFixed(2), Math.min(duration, time + 3).toFixed(2)]);
+        setAiError('');
+        setAiOpen(true);
+      }} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
         {android ? <MaterialIcons name="forum" size={23} color={c.text} /> : <Ionicons name="chatbubble-ellipses-outline" size={23} color={c.text} />}
       </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Add opacity keyframe" disabled={!item} onPress={() => { if (item) run({ tool: 'keyframe', targetId: item.id, at: time, property: 'opacity', value: item.opacity ?? 1 }); }} style={{ width: 48, height: 48, opacity: item ? 1 : .42, alignItems: 'center', justifyContent: 'center' }}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Toggle opacity keyframe" disabled={!item || item.kind === 'audio' || linkedAudioSelected || time < item.start || time > item.start + item.duration}
+        onPress={() => {
+          if (!item) return;
+          const point = item.keyframes?.find(point => point.property === 'opacity' && Math.abs(point.time - time) < .03);
+          if (point) {
+            update({ ...project, items: project.items.map(clip => clip.id === item.id ? { ...clip, keyframes: clip.keyframes?.filter(candidate => candidate !== point) } : clip) });
+            editorHaptic();
+          } else if (run({ tool: 'keyframe', targetId: item.id, at: time, property: 'opacity', value: keyframeValue(item, 'opacity', time, item.opacity ?? 1) })) editorHaptic();
+        }} style={{ width: 48, height: 48, opacity: item && item.kind !== 'audio' && !linkedAudioSelected ? 1 : .42, alignItems: 'center', justifyContent: 'center' }}>
         <View style={{ width: 16, height: 16, borderWidth: 2, borderColor: c.text, transform: [{ rotate: '45deg' }], alignItems: 'center', justifyContent: 'center' }}>
           <MaterialIcons name="add" size={13} color={c.text} style={{ transform: [{ rotate: '-45deg' }] }} />
         </View>
@@ -571,7 +758,7 @@ export default function Editor() {
         setLibrary(null);
       }}
       onRemove={source => {
-        if (project.items.some(item => item.mediaId === source.id) || project.background?.mediaId === source.id) {
+        if (project.items.some(item => item.mediaId === source.id) || project.background?.mediaId === source.id || project.media.some(media => media.reversedFrom?.id === source.id)) {
           Alert.alert('Media is in use', 'Remove it from the timeline before removing it from the library.');
           return;
         }
@@ -580,37 +767,76 @@ export default function Editor() {
     <TracksPanel project={project} visible={tracksOpen} onClose={() => setTracksOpen(false)}
       onToggle={trackId => update({ ...project, tracks: project.tracks.map(track => track.id === trackId ? { ...track, hidden: !track.hidden } : track) })}
       onOrder={(trackId, direction) => update(reorderTrack(project, trackId, direction))} />
-    {!!panel && <ControlPanel title={panel} onCancel={() => { Keyboard.dismiss(); setPanel(''); }}
+    {!!panel && <ControlPanel approvedEffectLayout={['Adjust', 'Mask', 'Add Text', 'Edit Text', 'Text color', 'Stroke', 'Spacing', 'Shadow', ...singlePanels].includes(panel)} bottomInset={singlePanels.includes(panel) ? insets.bottom : 0}
+      title={panel === 'Adjust' ? `${menu === 'Clip Adjust' ? 'Clip' : 'Project'} · ${activeTool}` : panel === 'Mask' ? `Mask · ${activeTool}` : panel === 'Text color' ? 'Color' : panel} onCancel={() => {
+      Keyboard.dismiss(); setPanel('');
+      if (panel === 'Mask' || menu === 'Clip Adjust') { setMenu('Edit'); setActiveTool(panel === 'Mask' ? 'Mask' : 'Adjust clip'); }
+      else if (panel === 'Adjust') { setMenu(''); setActiveTool('Adjust'); }
+    }}
       onReset={() => {
-        if (panel === 'Crop') setCrop(FULL_CROP);
+        if (panel === 'Adjust') setGrade({});
+        else if (panel === 'Mask') { setMask(undefined); setActiveTool('None'); }
+        else if (panel === 'Crop') setCrop(FULL_CROP);
         else if (panel === 'Color') setField('#000000');
         else if (panel === 'Text color') setField('#FFFFFF');
-        else if (panel === 'Edit Text') setField(item?.text ?? '');
-        else if (panel === 'Add Text') setField('');
-        else setField(panel === 'Speed' || panel === 'Volume' || panel === 'Opacity' ? '1' : panel === 'Font size' ? '27' : '0');
+        else if (panel === 'Edit Text' || panel === 'Add Text') { setField(panel === 'Edit Text' ? item?.text ?? '' : ''); setTextDraft({ ...textDraft, fontSize: 27 }); }
+        else if (panel === 'Stroke') setTextDraft({ ...textDraft, strokeWidth: 0, strokeColor: '#000000' });
+        else if (panel === 'Spacing') setTextDraft({ ...textDraft, letterSpacing: 0, lineHeightRatio: 1.1, lineHeight: undefined });
+        else if (panel === 'Shadow') setTextDraft({ ...textDraft, shadowRadius: 4 });
+        else if (panel === 'Position') setPositionDraft({ x: .5, y: .5 });
+        else if (panel === 'Scale') setField('1');
+        else setField(panel === 'Speed' || panel === 'Volume' || panel === 'Opacity' ? '1' : '0');
       }}
       onApply={() => { if (applyPanel()) { Keyboard.dismiss(); setPanel(''); } }}>
-      {panel === 'Crop' ? <CropRatios ratio={cropRatio} onChange={setCrop} /> :
+      {panel === 'Adjust' ? <GradeControls tab={activeTool as keyof typeof gradeTabs} grade={grade} onChange={setGrade} /> :
+        panel === 'Mask' ? <MaskControls mask={mask} onChange={setMask} /> :
+        panel === 'Crop' ? <CropRatios ratio={cropRatio} onChange={setCrop} /> :
         panel === 'Text color' || panel === 'Color' ? <ColorControl color={field} onChange={setField} allowAlpha={panel === 'Text color'} /> :
-        panel === 'Add Text' || panel === 'Edit Text' ?
-          <TextInput autoFocus accessibilityLabel={panel} value={field} onChangeText={setField} maxLength={500} style={{ backgroundColor: android ? c.bg : c.track, color: c.text, paddingHorizontal: 12, minHeight: 46, borderWidth: android ? 1 : 0, borderColor: c.muted, borderRadius: android ? 4 : 13 }} /> :
+        panel === 'Add Text' || panel === 'Edit Text' ? <>
+          <TextInput autoFocus accessibilityLabel={panel} value={field} onChangeText={setField} maxLength={500} style={{ backgroundColor: android ? c.bg : c.track, color: c.text, paddingHorizontal: 12, minHeight: 46, borderWidth: android ? 1 : 0, borderColor: c.muted, borderRadius: android ? 4 : 13 }} />
+          <ValueSlider name="Size" value={textDraft.fontSize ?? 27} min={10} max={86} step={1} output={String(textDraft.fontSize ?? 27)} onChange={fontSize => setTextDraft({ ...textDraft, fontSize })} />
+        </> :
+        panel === 'Stroke' ? <>
+          <ColorControl color={textDraft.strokeColor ?? '#000000'} onChange={strokeColor => setTextDraft({ ...textDraft, strokeColor })} allowAlpha />
+          <ValueSlider name="Stroke" value={textDraft.strokeWidth ?? 0} min={0} max={4} step={.1} output={String(Number((textDraft.strokeWidth ?? 0).toFixed(1)))} onChange={strokeWidth => setTextDraft({ ...textDraft, strokeWidth })} />
+        </> :
+        panel === 'Spacing' ? <>
+          <ValueSlider name="Spacing" value={textDraft.letterSpacing ?? 0} min={-3} max={18} step={.1} output={String(Number((textDraft.letterSpacing ?? 0).toFixed(1)))} onChange={letterSpacing => setTextDraft({ ...textDraft, letterSpacing })} />
+          <ValueSlider name="Line height" value={(textDraft.lineHeightRatio ?? 1.1) * 100} min={70} max={190} step={1} output={String(Math.round((textDraft.lineHeightRatio ?? 1.1) * 100))} onChange={line => setTextDraft({ ...textDraft, lineHeightRatio: line / 100 })} />
+        </> :
+        panel === 'Shadow' ?
+          <ValueSlider name="Shadow" value={textDraft.shadowRadius ?? 4} min={0} max={22} step={1} output={String(textDraft.shadowRadius ?? 4)} onChange={shadowRadius => setTextDraft({ ...textDraft, shadowRadius })} /> :
+        panel === 'Position' ? <>
+          {(['x', 'y'] as const).map((axis, index) => <ValueSlider key={axis} name={index ? 'Vertical' : 'Horizontal'} value={(positionDraft[axis] - .5) * 100} min={-80} max={80} step={1}
+            output={String(Math.round((positionDraft[axis] - .5) * 100))} onChange={position => setPositionDraft({ ...positionDraft, [axis]: .5 + position / 100 })} />)}
+        </> :
           <ValueSlider name={panel} value={Number(field) || 0}
-            min={panel === 'Speed' ? .25 : panel === 'Rotate' ? -180 : panel === 'Font size' ? 10 : 0}
-            max={panel === 'Speed' ? 4 : panel === 'Rotate' ? 180 : panel === 'Font size' ? 86 : 1}
-            step={panel === 'Speed' ? .25 : panel === 'Rotate' || panel === 'Font size' ? 1 : .01}
+            min={panel === 'Speed' ? .25 : panel === 'Advanced Warp' ? -45 : panel === 'Scale' ? .1 : 0}
+            max={panel === 'Speed' ? 4 : panel === 'Advanced Warp' ? 45 : panel === 'Blur' ? 40 : panel === 'Scale' ? 3 : 1}
+            step={panel === 'Speed' ? .25 : panel === 'Advanced Warp' || panel === 'Blur' ? 1 : panel === 'Scale' ? .05 : .01}
             output={panel === 'Speed' ? field + '×' : panel === 'Volume' || panel === 'Opacity' ? Math.round(Number(field) * 100) + '%' : field}
             onChange={value => setField(String(Math.round(value * 100) / 100))} />}
     </ControlPanel>}
-    <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: c.line, alignItems: 'center', backgroundColor: c.dock, paddingBottom: insets.bottom }}>
-      {menu && <Glyph label="Back to tools" icon={android ? 'arrow-back' : 'chevron-back'} onPress={() => { Keyboard.dismiss(); setMenu(''); setPanel(''); setActiveTool(menu); }} />}
+    {!singlePanels.includes(panel) && <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: c.line, alignItems: 'center', backgroundColor: c.dock, paddingBottom: insets.bottom }}>
+      {menu && <Glyph label="Back to tools" icon={android ? 'arrow-back' : 'chevron-back'} onPress={() => { Keyboard.dismiss(); setMenu(['Mask', 'Clip Adjust', 'Transform'].includes(menu) ? 'Edit' : ''); setPanel(''); setActiveTool(menu === 'Clip Adjust' ? 'Adjust clip' : menu); }} />}
       <ToolDock names={menu === 'Audio' && item?.kind === 'audio' ? subtools.Audio.filter(tool => tool !== 'Extract') : menu ? subtools[menu] : tools} compact={menu === 'Audio'} selected={activeTool} recording={recording} onMarkBeat={() => run({ tool: 'beatMarker', at: time })} onSelect={name => {
         if (!menu && name === 'Aspect Ratio') { setPlaying(false); setAspectOpen(true); }
+        else if (!menu && name === 'Adjust') { setPlaying(false); setExpanded(false); setNotice(''); setGrade(project.adjustments ?? {}); setMenu('Adjust'); setActiveTool('Brightness'); setPanel('Adjust'); }
         else if (!menu) { setMenu(name); setActiveTool(subtools[name][0]); }
         else choose(name);
       }} />
-    </View>
+    </View>}
     <Modal visible={full} onRequestClose={() => setFull(false)} animationType="fade"><View style={{ flex: 1, backgroundColor: '#000', justifyContent: 'center' }}>{renderPreview(true)}<View style={{ position: 'absolute', top: insets.top, right: 12 }}><Glyph label="Close full screen" icon="close" onPress={() => setFull(false)} /></View></View></Modal>
-    <Modal visible={aiOpen} transparent animationType="fade" onRequestClose={() => setAiOpen(false)}><View style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'flex-end' }}><View style={{ backgroundColor: c.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 18, gap: 12, borderTopWidth: 2, borderColor: '#1BAAFF' }}><View style={{ flexDirection: 'row', alignItems: 'center' }}><Text style={{ color: c.text, fontSize: 22, fontWeight: '700', flex: 1 }}>Talk to AI</Text><Glyph label="Close AI prompt" icon="close" onPress={() => setAiOpen(false)} /></View><Text style={{ color: c.muted }}>One editing action per request. Runs on this device with your selected model.</Text><TextInput multiline value={aiPrompt} onChangeText={setAiPrompt} placeholder="Describe one edit" placeholderTextColor={c.muted} style={{ color: c.text, backgroundColor: c.bg, minHeight: 92, borderRadius: 14, padding: 14, textAlignVertical: 'top' }} accessibilityLabel="Describe one edit" />{aiBusy ? <ActivityIndicator color="#1BAAFF" accessibilityLabel="Analyzing visual samples" /> : <Action label="Apply edit" primary onPress={askLocalAI} />}</View></View></Modal>
+    <EditorNotice message={notice} />
+    <ExportPanel mode={exportMode} quality={quality} duration={formatTime(duration)} canvas={canvasRatioLabel(canvas.width, canvas.height)}
+      onChange={setQuality} onMode={setExportMode} onExport={() => { void doExport(); }} />
+    <AssistantPanel visible={aiOpen} scope={aiScope} selected={!!item} canSplit={!!item && time > item.start + .1 && time < item.start + item.duration - .1}
+      hasAudio={!!item && ['video', 'audio'].includes(project.media.find(source => source.id === item.mediaId)?.type ?? '')}
+      visual={!!item && ['video', 'image', 'overlay'].includes(item.kind)}
+      detail={aiScope === 'project' ? `Whole project · ${formatTime(duration)}` : !item ? 'Select a clip' : `${item.text ?? project.media.find(media => media.id === item.mediaId)?.name ?? 'Selected clip'} · ${item.duration.toFixed(1)} s`}
+      value={aiPrompt} busy={aiBusy} notice={aiError} range={aiRange} hasTimeline={duration > 0}
+      onRange={setAiRange} onScope={setAiScope} onChange={setAiPrompt} onSend={() => { void askLocalAI(); }}
+      onClose={() => { Keyboard.dismiss(); aiRunning.current?.abort(); setAiOpen(false); }} />
     <FontPanel visible={fontOpen} onClose={() => setFontOpen(false)}
       onSelect={font => run({ tool: 'textStyle', targetId: selected, textStyle: { fontFamily: font.family, fontUri: font.uri } })} />
     <AspectPanel visible={aspectOpen} width={canvas.width} height={canvas.height} onClose={() => setAspectOpen(false)}

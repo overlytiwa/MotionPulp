@@ -11,6 +11,7 @@
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Select videos and photos for your projects.",
+        "NSPhotoLibraryAddUsageDescription": "Save finished MotionPulp videos to Photos when you export.",
         "NSMicrophoneUsageDescription": "Record voiceovers when you choose to."
       }
     },

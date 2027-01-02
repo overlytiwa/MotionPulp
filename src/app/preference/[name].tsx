@@ -1,16 +1,19 @@
 import React, { type ElementRef, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Action, GlassControl, Glyph, usePalette } from '@/ui/primitives';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTheme, getPreference, setPreference } from '@/state/theme';
-import { Paths } from 'expo-file-system';
 import { ModelsPanel } from '@/ui/ModelsPanel';
+import { StoragePanel } from '@/ui/StoragePanel';
+import { ChoiceRows } from '@/ui/ChoiceRows';
+import { exportQualities, exportQuality } from '@/core/exportQuality';
 export default function Preference() {
  const { name, model: detail } = useLocalSearchParams<{ name: string; model?: string }>(), router = useRouter(), c = usePalette(), { mode, setMode, dark } = useTheme();
  const insets = useSafeAreaInsets();
- const [quality, setQuality] = useState(getPreference('quality', '1080p · 30 fps'));
+ const [quality, setQuality] = useState<string>(() => exportQuality(getPreference('quality')).label);
+ const [saveExports, setSaveExports] = useState(() => getPreference('saveExports', 'true') === 'true');
  const scroll = useRef<ElementRef<typeof ScrollView>>(null);
  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [detail, name]);
  const ios = Platform.OS === 'ios';
@@ -37,17 +40,30 @@ export default function Preference() {
       <Text style={{ color: mode === value ? c.blue : c.text, fontWeight: '600', textTransform: 'capitalize' }}>{value}</Text>
     </Pressable>)}
    </View>
-   {(['light', 'dark', 'system'] as const).map(value => <Pressable accessibilityRole="radio" accessibilityState={{ checked: mode === value }} key={value} onPress={() => setMode(value)} style={{ height: 56, paddingHorizontal: 5, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: ios ? group : 'transparent' }}>
-    <Text style={{ color: c.text, fontSize: 16, textTransform: 'capitalize' }}>{value}</Text>
-    <MaterialIcons name={ios ? 'check' : mode === value ? 'radio-button-checked' : 'radio-button-unchecked'} size={22} color={mode === value ? c.blue : ios ? 'transparent' : c.muted} />
-   </Pressable>)}
-   {explain('System follows the appearance of your device.')}
-   <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/settings/[name]', params: { name: 'Accessibility' } })} style={{ minHeight: 52, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}><Text style={{ color: c.text, fontSize: 16 }}>Accessibility</Text><MaterialIcons name="chevron-right" color={c.muted} size={21} /></Pressable>
+   <ChoiceRows values={['Light', 'Dark', 'System']} selected={mode[0].toUpperCase() + mode.slice(1)}
+     onChoice={value => setMode(value === 'Light' ? 'light' : value === 'Dark' ? 'dark' : 'system')} />
+   <Text style={{ color: c.muted, paddingHorizontal: ios ? 15 : 4, marginTop: 8, marginBottom: 16, lineHeight: 18 }}>System follows the appearance of your device.</Text>
+   <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/settings/[name]', params: { name: 'Accessibility' } })}
+     style={{ minHeight: 52, paddingHorizontal: ios ? 16 : 4, borderRadius: ios ? 21 : 0, backgroundColor: ios ? group : 'transparent', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+     <Text style={{ color: c.text, fontSize: 16 }}>Accessibility</Text><MaterialIcons name="chevron-right" color={c.muted} size={21} />
+   </Pressable>
  </>}
  {name === 'On-device AI' && <ModelsPanel detail={detail} onSelectDetail={model => router.push({ pathname: '/settings/[name]', params: { name, model } })} />}
  {name === 'Auto-analyze clips' && <>{line('Local analysis', 'Unavailable')}{explain('Install a compatible local model to enable automatic clip analysis. No model is bundled with this build.')}</>}
- {name === 'Storage & cache' && <>{line('Available storage', `${(Paths.availableDiskSpace / 1e9).toFixed(1)} GB`)}{explain('Imported files are copied into app storage so projects can reopen offline.')}</>}
- {name === 'Export defaults' && <>{['720p · 30 fps', '1080p · 30 fps', '1080p · 60 fps', '4K · 30 fps'].map(v => <View key={v} style={{ marginBottom: 8 }}><Action label={`${v}${quality === v ? ' ✓' : ''}`} onPress={() => { setQuality(v); setPreference('quality', v); }} /></View>)}{explain('Exports currently use the project canvas. This preference is saved for when more encoding presets are available.')}</>}
+ {name === 'Storage & cache' && <StoragePanel onModels={() => router.push({ pathname: '/settings/[name]', params: { name: 'On-device AI' } })} />}
+ {name === 'Export defaults' && <>
+   <Text style={{ color: ios ? c.muted : c.blue, fontWeight: ios ? '400' : '600', paddingHorizontal: ios ? 15 : 4, marginTop: 6, marginBottom: 8, fontSize: 14 }}>Resolution & frame rate</Text>
+   <ChoiceRows values={exportQualities.map(preset => preset.label)} selected={quality} onChoice={value => { setQuality(value); setPreference('quality', value); }} />
+   <Text style={{ color: c.muted, paddingHorizontal: ios ? 15 : 4, marginTop: 8, marginBottom: 16, lineHeight: 18 }}>
+     Use these settings for new exports. Higher resolutions and frame rates increase file size.
+   </Text>
+   <View style={{ minHeight: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: ios ? 16 : 4, borderRadius: 21, backgroundColor: ios ? group : 'transparent' }}>
+     <Text style={{ color: c.text, fontSize: 16 }}>{ios ? 'Save to Photos' : 'Save to gallery'}</Text>
+     <Switch accessibilityLabel={ios ? 'Save to Photos' : 'Save to gallery'} value={saveExports}
+       onValueChange={value => { setSaveExports(value); setPreference('saveExports', String(value)); }}
+       trackColor={{ false: c.line, true: ios ? '#1BAAFF' : c.blue }} thumbColor={ios ? undefined : saveExports ? c.onPrimary : c.muted} />
+   </View>
+ </>}
  {name === 'Account & sign-in' && <>{line('Account', 'Not signed in')}{explain('Projects are stored on this device. Sign-in will be available after account services are connected.')}</>}
  {name === 'MotionPulp Pro' && <>{line('Price', '$9.99/month')}{explain('Advanced editing is planned for Pro. Credits for paid generation are purchased separately. Subscription purchases are not available yet.')}</>}
  {name === 'AI credits' && <>{line('Balance', 'Unavailable')}{explain('Cloud generation requires an account, billing and a connected provider. Credit purchases are unavailable in this build.')}</>}

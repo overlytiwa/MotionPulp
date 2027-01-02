@@ -10,6 +10,7 @@ declare class MotionPulpExportModule extends NativeModule<{}> {
   extractAudioAsync(source: string, destination: string): Promise<void>;
   cleanAudioAsync(source: string, destination: string): Promise<void>;
   writeFreezeClipAsync(source: string, time: number, destination: string): Promise<void>;
+  reverseVideoAsync(source: string, start: number, seconds: number, destination: string): Promise<void>;
   mediaDurationAsync(uri: string): Promise<number>;
   audioPeaksAsync(uri: string, start: number, duration: number, buckets: number): Promise<number[]>;
   sampleImageAsync(uri: string): Promise<string>;

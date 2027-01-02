@@ -12,8 +12,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Typeface
+import android.graphics.RectF
+import android.widget.TextView
 import android.util.Pair
 import android.os.Handler
 import android.os.Looper
@@ -51,22 +51,32 @@ import java.util.UUID
 
 class ExportClip : Record {
   @Field var uri: String = ""
+  @Field var startMs: Long? = null
   @Field var sourceStartMs: Long = 0
   @Field var sourceDurationMs: Long = 0
   @Field var durationMs: Long = 0
   @Field var speed: Double = 1.0
   @Field var volume: Double = 1.0
   @Field var crop: ClipCrop? = null
+  @Field var x: Double = 0.5
+  @Field var y: Double = 0.5
+  @Field var scale: Double = 1.0
   @Field var opacity: Double = 1.0
+  @Field var opacityPoints: List<OpacityPoint> = emptyList()
   @Field var rotation: Double = 0.0
   @Field var mirrorX: Boolean = false
   @Field var mirrorY: Boolean = false
+  @Field var visual: VisualSettings? = null
 }
 class ClipCrop : Record {
   @Field var x: Double = 0.0
   @Field var y: Double = 0.0
   @Field var width: Double = 1.0
   @Field var height: Double = 1.0
+}
+class OpacityPoint : Record {
+  @Field var timeMs: Long = 0
+  @Field var value: Double = 1.0
 }
 class ExportLayer : Record {
   @Field var kind: String = ""
@@ -78,6 +88,7 @@ class ExportLayer : Record {
   @Field var speed: Double = 1.0
   @Field var volume: Double = 1.0
   @Field var opacity: Double = 1.0
+  @Field var opacityPoints: List<OpacityPoint> = emptyList()
   @Field var x: Double = 0.5
   @Field var y: Double = 0.5
   @Field var scale: Double = 1.0
@@ -85,12 +96,9 @@ class ExportLayer : Record {
   @Field var mirrorX: Boolean = false
   @Field var mirrorY: Boolean = false
   @Field var z: Int = 0
-  @Field var text: String = ""
-  @Field var fontUri: String = ""
-  @Field var fontSize: Double = 27.0
-  @Field var color: String = "#FFFFFF"
-  @Field var strokeColor: String = "#000000"
-  @Field var strokeWidth: Double = 0.0
+  @Field var artwork: TextArtwork? = null
+  @Field var crop: ClipCrop? = null
+  @Field var visual: VisualSettings? = null
 }
 class ExportComposition : Record {
   @Field var clips: List<ExportClip> = emptyList()
@@ -98,13 +106,27 @@ class ExportComposition : Record {
   @Field var durationMs: Long = 0
   @Field var width: Int = 0
   @Field var height: Int = 0
+  @Field var frameRate: Int = 30
   @Field var backgroundColor: String = "#000000"
   @Field var backgroundImageUri: String? = null
+  @Field var backgroundBlur: Double? = null
 }
 
 @OptIn(markerClass = [UnstableApi::class])
 class MotionPulpExportModule : Module() {
-  private fun cssColor(value: String): Int = Color.parseColor(if (value.length == 9) "#${value.takeLast(2)}${value.substring(1, 7)}" else value)
+  private fun cropEffect(rect: ClipCrop) = Crop((2 * rect.x - 1).toFloat(), (2 * (rect.x + rect.width) - 1).toFloat(),
+    (1 - 2 * (rect.y + rect.height)).toFloat(), (1 - 2 * rect.y).toFloat())
+  private fun opacityAt(timeUs: Long, fallback: Double, points: List<OpacityPoint>): Float {
+    if (points.isEmpty()) return fallback.toFloat()
+    val time = timeUs / 1000.0
+    if (time <= points.first().timeMs) return points.first().value.toFloat()
+    if (time >= points.last().timeMs) return points.last().value.toFloat()
+    val upper = points.indexOfFirst { it.timeMs >= time }
+    val before = points[upper - 1]
+    val after = points[upper]
+    val progress = (time - before.timeMs) / maxOf(1, after.timeMs - before.timeMs)
+    return (before.value + (after.value - before.value) * progress).toFloat()
+  }
   private fun mediaItem(uri: String, startMs: Long, sourceDurationMs: Long): MediaItem {
     require(uri.startsWith("file://") && startMs >= 0 && sourceDurationMs > 0) { "Invalid local media range" }
     return MediaItem.Builder().setUri(Uri.parse(uri))
@@ -143,8 +165,9 @@ class MotionPulpExportModule : Module() {
     }
   }
 
-  private fun editedItem(media: MediaItem, speed: Double, volume: Double, frameRate: Int = 0, videoEffects: List<Effect> = emptyList()): EditedMediaItem {
+  private fun editedItem(media: MediaItem, speed: Double, volume: Double, frameRate: Int = 0, videoEffects: List<Effect> = emptyList(), removeAudio: Boolean = false): EditedMediaItem {
     val builder = EditedMediaItem.Builder(media)
+    if (removeAudio) builder.setRemoveAudio(true)
     if (frameRate > 0) builder.setFrameRate(frameRate)
     if (speed != 1.0) builder.setSpeed(object : SpeedProvider {
       override fun getSpeed(timeUs: Long): Float = speed.toFloat()
@@ -158,36 +181,85 @@ class MotionPulpExportModule : Module() {
     return builder.build()
   }
 
-  private fun textImage(layer: ExportLayer, context: android.content.Context): File {
-    require(layer.text.isNotBlank()) { "Text layer is empty" }
-    val width = 1024
-    val fontPx = (layer.fontSize * 2.5).toFloat().coerceIn(16f, 400f)
-    val lines = layer.text.lines().take(12)
-    val height = maxOf(256, minOf(4096, (lines.size * fontPx * 1.35f + 64).toInt()))
+  private fun textImage(layer: ExportLayer, context: android.content.Context, width: Int, height: Int): File {
+    val artwork = requireNotNull(layer.artwork) { "The title has no artwork." }
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = cssColor(layer.color); textSize = fontPx; textAlign = Paint.Align.CENTER
-      if (layer.fontUri.startsWith("file://")) {
-        val fontFile = File(Uri.parse(layer.fontUri).path ?: "")
-        if (fontFile.isFile) typeface = Typeface.createFromFile(fontFile)
-      }
-    }
-    val stroke = Paint(fill).apply { color = cssColor(layer.strokeColor); style = Paint.Style.STROKE; strokeWidth = (layer.strokeWidth * 2.5).toFloat() }
-    var baseline = (height - lines.size * fontPx * 1.3f) / 2f + fontPx
-    for (line in lines) {
-      if (layer.strokeWidth > 0) canvas.drawText(line, width / 2f, baseline, stroke)
-      canvas.drawText(line, width / 2f, baseline, fill)
-      baseline += fontPx * 1.3f
-    }
     val file = File(context.cacheDir, "motionpulp-text-${UUID.randomUUID()}.png")
-    FileOutputStream(file).use { stream -> if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) throw IllegalStateException("Text render failed") }
-    bitmap.recycle()
+    try {
+      val box = RectF(width * .225f, height * .375f, width * .775f, height * .625f)
+      val label = TextView(context)
+      val scale = width / 390f
+      artwork.layout(label, box.width().toInt().coerceAtLeast(1), scale)
+      artwork.draw(label, Canvas(bitmap), box, scale)
+      FileOutputStream(file).use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    } catch (error: Exception) {
+      file.delete()
+      throw error
+    } finally { bitmap.recycle() }
     return file
   }
 
   override fun definition() = ModuleDefinition {
     Name("MotionPulpExport")
+    View(TextArtworkView::class) {
+      Events("onGlyphBounds")
+      Prop("artwork") { view: TextArtworkView, value: TextArtwork -> view.artwork = value }
+      Prop("canvasScale") { view: TextArtworkView, value: Double -> view.canvasScale = value }
+      OnViewDidUpdateProps { view -> view.synchronize() }
+    }
+    View(EffectsPreviewView::class) {
+      Events("onVideoTime", "onVideoEnd", "onVideoError")
+      Prop("uri") { view: EffectsPreviewView, value: String -> view.source = value }
+      Prop("still") { view: EffectsPreviewView, value: Boolean -> view.still = value }
+      Prop("time") { view: EffectsPreviewView, value: Double -> view.seconds = value }
+      Prop("seekRevision") { view: EffectsPreviewView, value: Int -> view.seekRevision = value }
+      Prop("playing") { view: EffectsPreviewView, value: Boolean -> view.playing = value }
+      Prop("speed") { view: EffectsPreviewView, value: Double -> view.playbackSpeed = value }
+      Prop("volume") { view: EffectsPreviewView, value: Double -> view.playbackVolume = value }
+      Prop("visual") { view: EffectsPreviewView, value: VisualSettings? -> view.visual = value }
+      OnViewDidUpdateProps { view -> view.synchronize() }
+      OnViewDestroys { view -> view.release() }
+    }
+    AsyncFunction("reverseVideoAsync") { source: String, start: Double, seconds: Double, destination: String, promise: Promise ->
+      val context = appContext.reactContext
+      val input = Uri.parse(source)
+      val output = Uri.parse(destination).takeIf { it.scheme == "file" }?.path?.let(::File)
+      if (context == null || input.scheme != "file" || output == null || output.exists() || !start.isFinite() || !seconds.isFinite()) {
+        promise.reject("REVERSE", "Choose a local video and a new destination.", null); return@AsyncFunction
+      }
+      Thread {
+        val video = File(context.cacheDir, "motionpulp-reversed-${UUID.randomUUID()}.mp4")
+        val audio = File(context.cacheDir, "motionpulp-reversed-${UUID.randomUUID()}.wav")
+        fun clean() { video.delete(); audio.delete() }
+        fun reject(error: Exception) {
+          clean()
+          output.delete()
+          promise.reject("REVERSE", error.message ?: "Could not reverse this video.", error)
+        }
+        try {
+          if (!ReverseVideo.render(context, input, start, seconds, video, audio)) {
+            if (!video.renameTo(output)) video.copyTo(output)
+            clean()
+            promise.resolve(null)
+          } else Handler(Looper.getMainLooper()).post {
+            try {
+              val videoSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(video))).setRemoveAudio(true).build()).build()
+              val audioSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(
+                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(audio))).setRemoveVideo(true).build()).build()
+              Transformer.Builder(context).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .addListener(object : Transformer.Listener {
+                  override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    clean()
+                    promise.resolve(null)
+                  }
+                  override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) = reject(exportException)
+                }).build().start(Composition.Builder(listOf(videoSequence, audioSequence)).build(), output.absolutePath)
+            } catch (error: Exception) { reject(error) }
+          }
+        } catch (error: Exception) { reject(error) }
+      }.start()
+    }
 
     AsyncFunction("setNavigationBarAppearanceAsync") { dark: Boolean ->
       val window = appContext.currentActivity?.window
@@ -395,7 +467,7 @@ class MotionPulpExportModule : Module() {
     AsyncFunction("exportCompositionAsync") { plan: ExportComposition, promise: Promise ->
       val context = appContext.reactContext
       if (context == null) { promise.reject("CONTEXT", "Android context is unavailable", null); return@AsyncFunction }
-      if (plan.clips.isEmpty() || plan.durationMs <= 0 || plan.width <= 0 || plan.height <= 0) {
+      if (plan.clips.isEmpty() && plan.layers.isEmpty() || plan.durationMs <= 0 || plan.width <= 0 || plan.height <= 0 || plan.frameRate !in setOf(30, 60)) {
         promise.reject("PLAN", "Invalid layered export plan", null); return@AsyncFunction
       }
       Handler(Looper.getMainLooper()).post {
@@ -403,16 +475,29 @@ class MotionPulpExportModule : Module() {
         try {
           val videoLayers = plan.layers.filter { it.kind != "audio" }.sortedByDescending { it.z }
           val sequences = mutableListOf<EditedMediaItemSequence>()
+          // Media3 uses its first input as the output clock. This transparent still fixes cadence
+          // even when the first real clip starts later or has a different source frame rate.
+          val clockFile = File(context.cacheDir, "motionpulp-clock-${UUID.randomUUID()}.png")
+          temporary.add(clockFile)
+          val tick = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+          try { FileOutputStream(clockFile).use { check(tick.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+          finally { tick.recycle() }
+          val clockMedia = MediaItem.Builder().setUri(Uri.fromFile(clockFile)).setImageDurationMs(plan.durationMs).build()
+          sequences.add(EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(editedItem(clockMedia, 1.0, 1.0, plan.frameRate)).build())
           for (layer in videoLayers) {
             val uri = when (layer.kind) {
-              "text" -> textImage(layer, context).also { temporary.add(it) }.let { Uri.fromFile(it).toString() }
+              "text" -> textImage(layer, context, plan.width, plan.height).also { temporary.add(it) }.let { Uri.fromFile(it).toString() }
               "video", "image" -> layer.uri
               else -> throw IllegalArgumentException("Unsupported visual layer")
             }
             require(uri.startsWith("file://") && layer.startMs >= 0 && layer.durationMs > 0 && layer.startMs + layer.durationMs <= plan.durationMs + 20) { "Invalid visual layer range" }
             val media = if (layer.kind == "video") mediaItem(uri, layer.sourceStartMs, layer.sourceDurationMs)
               else MediaItem.Builder().setUri(Uri.parse(uri)).setImageDurationMs(layer.durationMs).build()
-            val effects = if (layer.kind == "text") emptyList() else listOf(Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_SCALE_TO_FIT))
+            val effects = buildList<Effect> {
+              layer.visual?.let { add(ClipVisualEffect(it)) }
+              layer.crop?.let { add(cropEffect(it)) }
+              if (layer.kind != "text") add(Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_SCALE_TO_FIT))
+            }
             val item = editedItem(media, if (layer.kind == "video") layer.speed else 1.0, if (layer.kind == "video") layer.volume else 1.0, if (layer.kind == "video") 0 else 30, effects)
             val types = if (layer.kind == "video") setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO) else setOf(C.TRACK_TYPE_VIDEO)
             val sequence = EditedMediaItemSequence.Builder(types)
@@ -422,12 +507,28 @@ class MotionPulpExportModule : Module() {
             if (tail > 0) sequence.addGap(tail * 1000)
             sequences.add(sequence.build())
           }
-          val mainItems = plan.clips.map { clip ->
-            val effects = mutableListOf<Effect>()
-            clip.crop?.let { rect ->
-              effects.add(Crop((2 * rect.x - 1).toFloat(), (2 * (rect.x + rect.width) - 1).toFloat(),
-                              (1 - 2 * (rect.y + rect.height)).toFloat(), (1 - 2 * rect.y).toFloat()))
+          var nextClipStart = 0L
+          val mainSpans = plan.clips.map { clip ->
+            val start = clip.startMs ?: nextClipStart
+            nextClipStart = start + clip.durationMs
+            start until nextClipStart
+          }
+          fun mainSequence(videoOnly: Boolean, build: (ExportClip) -> EditedMediaItem): EditedMediaItemSequence {
+            val timeline = EditedMediaItemSequence.Builder(if (videoOnly) setOf(C.TRACK_TYPE_VIDEO) else setOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO))
+            var position = 0L
+            for ((index, clip) in plan.clips.withIndex()) {
+              val start = mainSpans[index].first
+              if (position < start) timeline.addGap((start - position) * 1000)
+              timeline.addItem(build(clip))
+              position = start + clip.durationMs
             }
+            if (position < plan.durationMs) timeline.addGap((plan.durationMs - position) * 1000)
+            return timeline.build()
+          }
+          if (plan.clips.isNotEmpty()) sequences.add(mainSequence(false) { clip ->
+            val effects = mutableListOf<Effect>()
+            clip.visual?.let { effects.add(ClipVisualEffect(it)) }
+            clip.crop?.let { effects.add(cropEffect(it)) }
             val presentation = Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_SCALE_TO_FIT)
             effects.add(presentation)
             if (clip.rotation != 0.0 || clip.mirrorX || clip.mirrorY) {
@@ -444,10 +545,17 @@ class MotionPulpExportModule : Module() {
               effects.add(MatrixTransformation { matrix })
             }
             editedItem(mediaItem(clip.uri, clip.sourceStartMs, clip.sourceDurationMs), clip.speed, clip.volume, videoEffects = effects)
-          }
-          sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(mainItems))
+          })
           val backgroundImage = plan.backgroundImageUri
-          if (backgroundImage != null || !plan.backgroundColor.equals("#000000", ignoreCase = true) || plan.clips.any { it.opacity < 1.0 }) {
+          val backgroundBlur = plan.backgroundBlur
+          if (backgroundBlur != null && plan.clips.isNotEmpty()) {
+            val settings = VisualSettings().apply { blur = backgroundBlur }
+            val effects = listOf(ClipVisualEffect(settings), Presentation.createForWidthAndHeight(plan.width, plan.height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP))
+            sequences.add(mainSequence(true) { clip ->
+              editedItem(mediaItem(clip.uri, clip.sourceStartMs, clip.sourceDurationMs), clip.speed, 1.0, videoEffects = effects, removeAudio = true)
+            })
+          } else if (plan.clips.isEmpty() || plan.clips.sumOf { it.durationMs } < plan.durationMs || backgroundImage != null || !plan.backgroundColor.equals("#000000", ignoreCase = true) ||
+            plan.clips.any { it.opacity < 1.0 || it.visual?.mask != null || it.opacityPoints.isNotEmpty() || it.scale != 1.0 || it.x != .5 || it.y != .5 || (it.visual?.warp ?: 0.0) != 0.0 }) {
             val (uri, layout) = if (backgroundImage != null) {
               val image = Uri.parse(backgroundImage)
               require(image.scheme == "file" && image.path?.let { File(it).isFile } == true) { "The canvas background image is no longer available." }
@@ -476,22 +584,28 @@ class MotionPulpExportModule : Module() {
             sequences.add(sequence.build())
           }
           val compositor = object : VideoCompositorSettings {
-            private val mainEnds = plan.clips.runningFold(0L) { at, clip -> at + clip.durationMs }.drop(1)
             override fun getOutputSize(inputSizes: List<Size>): Size = Size(plan.width, plan.height)
             override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
-              if (inputId == videoLayers.size) return object : OverlaySettings {
-                override fun getAlphaScale(): Float {
-                  val index = mainEnds.indexOfFirst { presentationTimeUs / 1000 < it }.takeIf { it >= 0 } ?: plan.clips.lastIndex
-                  return plan.clips[index].opacity.toFloat()
+              if (inputId == 0) return object : OverlaySettings { override fun getAlphaScale(): Float = 0f }
+              val visualIndex = inputId - 1
+              if (visualIndex == videoLayers.size && plan.clips.isNotEmpty()) {
+                val index = mainSpans.indexOfFirst { presentationTimeUs / 1000 in it }
+                if (index < 0) return object : OverlaySettings { override fun getAlphaScale(): Float = 0f }
+                val clip = plan.clips[index]
+                return object : OverlaySettings {
+                  override fun getAlphaScale(): Float = opacityAt(presentationTimeUs, clip.opacity, clip.opacityPoints)
+                  override fun getScale(): Pair<Float, Float> = Pair.create(clip.scale.toFloat(), clip.scale.toFloat())
+                  override fun getBackgroundFrameAnchor(): Pair<Float, Float> = Pair.create((clip.x * 2 - 1).toFloat(), (1 - clip.y * 2).toFloat())
                 }
               }
-              if (inputId > videoLayers.size) return object : OverlaySettings {}
-              val layer = videoLayers[inputId]
+              if (visualIndex >= videoLayers.size) return object : OverlaySettings {}
+              val layer = videoLayers[visualIndex]
               return object : OverlaySettings {
-                override fun getAlphaScale(): Float = if (presentationTimeUs / 1000 in layer.startMs until layer.startMs + layer.durationMs) layer.opacity.toFloat() else 0f
+                override fun getAlphaScale(): Float = if (presentationTimeUs / 1000 in layer.startMs until layer.startMs + layer.durationMs)
+                  opacityAt(presentationTimeUs, layer.opacity, layer.opacityPoints) else 0f
                 override fun getBackgroundFrameAnchor(): Pair<Float, Float> = Pair.create((layer.x * 2 - 1).toFloat(), (1 - layer.y * 2).toFloat())
                 override fun getScale(): Pair<Float, Float> {
-                  val base = if (layer.kind == "text") .55 else .18
+                  val base = if (layer.kind == "text") 1.0 else .18
                   return Pair.create((base * layer.scale * if (layer.mirrorX) -1 else 1).toFloat(), (base * layer.scale * if (layer.mirrorY) -1 else 1).toFloat())
                 }
                 override fun getRotationDegrees(): Float = -layer.rotation.toFloat()
